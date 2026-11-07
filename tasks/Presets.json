@@ -1,0 +1,20 @@
+{
+  "preset": [
+    {
+      "name": "Daily",
+      "label": "日常一条龙",
+      "description": "默认启用启动游戏与日常一条龙任务。",
+      "icon": "Sparkles",
+      "task": [
+        {
+          "name": "start_game",
+          "enabled": true
+        },
+        {
+          "name": "daily_routine",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "MaaPetit_Key_Map": {
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "map",
+      "key": "m"
+    }
+  },
+  "MaaPetit_Key_Backpack": {
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "backpack",
+      "key": "b"
+    }
+  },
+  "MaaPetit_Key_Menu": {
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "menu",
+      "key": "escape"
+    }
+  },
+  "MaaPetit_Key_Interact": {
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "interact",
+      "key": "f"
+    }
+  },
+  "MaaPetit_Key_Jump": {
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "jump",
+      "key": "space"
+    }
+  }
+}

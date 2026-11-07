@@ -1,0 +1,1 @@
+"""MaaPetit custom recognition modules."""

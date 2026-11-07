@@ -1,0 +1,56 @@
+{
+  "option": {
+    "Daily_ReturnHome": {
+      "type": "switch",
+      "label": "执行前确认主界面",
+      "description": "开始执行日常流程前，检测并尝试返回游戏主界面。",
+      "default": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "check_main_ui": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "check_main_ui": false
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "task": [
+    {
+      "name": "daily_routine",
+      "label": "日常一条龙",
+      "description": "执行《星布谷地》日常一条龙框架流程。",
+      "group": [
+        "daily"
+      ],
+      "default_check": true,
+      "entry": "MaaPetit_DailyRoutine",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "FocusLostBehavior",
+        "Daily_ReturnHome",
+        "GameKey_Map",
+        "GameKey_Backpack",
+        "GameKey_Interact"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "interface_version": 2,
+  "name": "MaaPetit",
+  "label": "MaaPetit",
+  "version": "0.1.0",
+  "welcome": "欢迎使用 MaaPetit！本工具用于《星布谷地》（Petit Planet）自动化，基于 MaaFramework 构建。",
+  "description": "《星布谷地》（Petit Planet）自动化小助手",
+  "contact": "https://github.com/architect9331/MaaPetit",
+  "license": "AGPL-3.0-only AND LGPL-3.0-only AND Apache-2.0 AND MIT",
+  "github": "https://github.com/architect9331/MaaPetit",
+  "mirrorchyan_rid": "MaaPetit",
+  "mirrorchyan_multiplatform": false,
+  "auto_update_ui": true,
+  "auto_update_maafw": true,
+  "icon": "{PROJECT_DIR}/resource/icon.png",
+  "agent_OS": [
+    "win"
+  ],
+  "controller": [
+    {
+      "name": "petit_windows",
+      "label": "星布谷地 PC 端（Windows）",
+      "description": "自动绑定《星布谷地》窗口并归一化为 1280×720 坐标。",
+      "type": "Win32",
+      "display_short_side": 720,
+      "permission_required": true,
+      "win32": {
+        "class_regex": "^(UnityWndClass|UnrealWindow)$",
+        "window_regex": "^\\s*(Petit Planet|星布谷地)\\s*$",
+        "screencap": "FramePool",
+        "screencap_fallbacks": [
+          "DXGI_DesktopDup_Window",
+          "ScreenDC"
+        ],
+        "mouse": "Seize",
+        "keyboard": "Seize"
+      }
+    }
+  ],
+  "resource": [
+    {
+      "name": "default",
+      "label": "默认资源（简体中文 16:9）",
+      "description": "默认 OCR 与图像模板资源",
+      "path": [
+        "{PROJECT_DIR}/resource"
+      ],
+      "controller": [
+        "petit_windows"
+      ]
+    }
+  ],
+  "agent": {
+    "child_exec": "./python/python.exe",
+    "child_args": [
+      "-u",
+      "{PROJECT_DIR}/agent/main.py"
+    ],
+    "identifier": "maapetit-agent"
+  },
+  "group": [
+    {
+      "name": "daily",
+      "label": "日常",
+      "description": "日常一条龙与周期任务",
+      "icon": "Calendar"
+    },
+    {
+      "name": "periodic",
+      "label": "周期",
+      "description": "周期性收集与探索任务",
+      "icon": "Compass"
+    },
+    {
+      "name": "developer",
+      "label": "开发与调试",
+      "description": "连接检测与调试任务",
+      "icon": "Wrench"
+    }
+  ],
+  "import": [
+    "options/GameKeys.json",
+    "options/Runtime.json",
+    "tasks/StartGame.json",
+    "tasks/Daily.json",
+    "tasks/Presets.json"
+  ],
+  "task": []
+}

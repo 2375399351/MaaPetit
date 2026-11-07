@@ -1,0 +1,59 @@
+{
+  "MaaPetit_Daily_Action": {
+    "recognition": "DirectHit",
+    "action": "DoNothing"
+  },
+  "MaaPetit_Daily_Message": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "LogMessageAction",
+    "custom_action_param": {
+      "message": "MaaPetit ready"
+    }
+  },
+  "MaaPetit_Daily_OCR": {
+    "recognition": "OCR",
+    "expected": [
+      ".*"
+    ],
+    "roi": [
+      0,
+      0,
+      1280,
+      720
+    ],
+    "action": "DoNothing"
+  },
+  "MaaPetit_MainDetected": {
+    "recognition": "OCR",
+    "expected": [
+      "背包",
+      "地图",
+      "好友",
+      "手机",
+      "任务"
+    ],
+    "roi": [
+      0,
+      0,
+      1280,
+      720
+    ],
+    "action": "DoNothing"
+  },
+  "MaaPetit_ReturnMain": {
+    "recognition": "DirectHit",
+    "action": "Key",
+    "key": 27,
+    "post_delay": 700
+  },
+  "MaaPetit_DailyRoutine": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "DailyRoutineAction",
+    "custom_action_param": {
+      "check_main_ui": true
+    },
+    "timeout": 60000
+  }
+}

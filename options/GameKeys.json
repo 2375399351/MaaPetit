@@ -1,0 +1,113 @@
+{
+  "option": {
+    "GameKey_Map": {
+      "type": "select",
+      "label": "地图键",
+      "default": "m",
+      "cases": [
+        {
+          "name": "m",
+          "label": "M",
+          "pipeline_override": {
+            "MaaPetit_Key_Map": {
+              "custom_action_param": {
+                "key": "m"
+              }
+            }
+          }
+        },
+        {
+          "name": "tab",
+          "label": "TAB",
+          "pipeline_override": {
+            "MaaPetit_Key_Map": {
+              "custom_action_param": {
+                "key": "tab"
+              }
+            }
+          }
+        },
+        {
+          "name": "g",
+          "label": "G",
+          "pipeline_override": {
+            "MaaPetit_Key_Map": {
+              "custom_action_param": {
+                "key": "g"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GameKey_Backpack": {
+      "type": "select",
+      "label": "背包键",
+      "default": "b",
+      "cases": [
+        {
+          "name": "b",
+          "label": "B",
+          "pipeline_override": {
+            "MaaPetit_Key_Backpack": {
+              "custom_action_param": {
+                "key": "b"
+              }
+            }
+          }
+        },
+        {
+          "name": "i",
+          "label": "I",
+          "pipeline_override": {
+            "MaaPetit_Key_Backpack": {
+              "custom_action_param": {
+                "key": "i"
+              }
+            }
+          }
+        },
+        {
+          "name": "tab",
+          "label": "TAB",
+          "pipeline_override": {
+            "MaaPetit_Key_Backpack": {
+              "custom_action_param": {
+                "key": "tab"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GameKey_Interact": {
+      "type": "select",
+      "label": "交互键",
+      "default": "f",
+      "cases": [
+        {
+          "name": "f",
+          "label": "F",
+          "pipeline_override": {
+            "MaaPetit_Key_Interact": {
+              "custom_action_param": {
+                "key": "f"
+              }
+            }
+          }
+        },
+        {
+          "name": "e",
+          "label": "E",
+          "pipeline_override": {
+            "MaaPetit_Key_Interact": {
+              "custom_action_param": {
+                "key": "e"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
