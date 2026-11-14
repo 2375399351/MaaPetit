@@ -193,8 +193,8 @@ def write_outputs(**values: str):
 def check_actions_branch() -> str:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise ValueError("This publisher must run in GitHub Actions")
-    if os.environ.get("GITHUB_EVENT_NAME") not in {"push", "workflow_dispatch", "schedule"}:
-        raise ValueError("Only branch pushes, scheduled runs, and manual builds may publish releases")
+    if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        raise ValueError("Only manual builds may publish releases")
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     default_branch = event.get("repository", {}).get("default_branch") or "main"
     if os.environ.get("GITHUB_REF") != f"refs/heads/{default_branch}":
