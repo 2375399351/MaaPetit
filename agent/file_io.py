@@ -1,11 +1,23 @@
 """Shared atomic JSON snapshots; task owners decide how write failures surface."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
 import tempfile
 import time
+
+
+def read_json(path, default=None):
+    """Read a UTF-8 JSON file, returning a fresh copy of default when absent or unreadable."""
+    target = Path(path)
+    if not target.is_file():
+        return copy.deepcopy(default)
+    try:
+        return json.loads(target.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return copy.deepcopy(default)
 
 
 def write_json(path, data):

@@ -1,14 +1,90 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+import re
+from typing import Iterable, Sequence
+
 from diagnostics import FailureEvidence
-from game_keys import GameKeys
+from game_keys import DEFAULTS, GameKeys, parse_key
 from game_view import require_game_frame
 from message_log import write_message
-from task_control import active_session
+from navigation.controller import ForegroundInput
+from task_control import active_session, task_time
 
 ROOT = Path(__file__).resolve().parents[2]
 RESOURCE = ROOT / "resource"
+FULL_ROI = (0, 0, 1280, 720)
+
+
+@dataclass(frozen=True)
+class OCRHit:
+    text: str
+    box: tuple[int, int, int, int]
+    score: float = 1.0
+
+    @property
+    def center(self) -> tuple[int, int]:
+        x, y, w, h = self.box
+        return (x + w // 2, y + h // 2)
+
+
+def _normalize_box(box) -> tuple[int, int, int, int] | None:
+    if box is None:
+        return None
+    if hasattr(box, "x") and hasattr(box, "y") and hasattr(box, "w") and hasattr(box, "h"):
+        return (int(box.x), int(box.y), int(box.w), int(box.h))
+    if isinstance(box, (list, tuple)) and len(box) == 4:
+        return (int(box[0]), int(box[1]), int(box[2]), int(box[3]))
+    return None
+
+
+def _extract_ocr_hits(detail) -> list[OCRHit]:
+    if detail is None:
+        return []
+    hits: list[OCRHit] = []
+    candidates = getattr(detail, "filtered_results", None) or getattr(detail, "all_results", None)
+    if candidates:
+        for item in candidates:
+            text = getattr(item, "text", None)
+            box = _normalize_box(getattr(item, "box", None))
+            score = float(getattr(item, "score", 1.0) or 1.0)
+            if isinstance(item, dict):
+                text = item.get("text", text)
+                box = _normalize_box(item.get("box")) or box
+                score = float(item.get("score", score) or 1.0)
+            if text and box and box[2] > 0 and box[3] > 0:
+                hits.append(OCRHit(text=str(text).strip(), box=box, score=score))
+        if hits:
+            return hits
+    best = getattr(detail, "best_result", None)
+    if best is not None:
+        text = getattr(best, "text", None)
+        box = _normalize_box(getattr(best, "box", None))
+        score = float(getattr(best, "score", 1.0) or 1.0)
+        if text and box and box[2] > 0 and box[3] > 0:
+            hits.append(OCRHit(text=str(text).strip(), box=box, score=score))
+            return hits
+    raw = getattr(detail, "raw_detail", None)
+    if isinstance(raw, dict):
+        for bucket_name in ("filtered", "all"):
+            bucket = raw.get(bucket_name)
+            if isinstance(bucket, list):
+                for item in bucket:
+                    if not isinstance(item, dict):
+                        continue
+                    text = item.get("text")
+                    box = _normalize_box(item.get("box"))
+                    score = float(item.get("score", 1.0) or 1.0)
+                    if text and box and box[2] > 0 and box[3] > 0:
+                        hits.append(OCRHit(text=str(text).strip(), box=box, score=score))
+                if hits:
+                    return hits
+    return hits
+
+
+def _clamp_point(x: int, y: int) -> tuple[int, int]:
+    return (max(0, min(1279, int(x))), max(0, min(719, int(y))))
 
 
 class Runtime:
@@ -17,13 +93,35 @@ class Runtime:
         session = active_session()
         self.controller = session.controller if session else context.tasker.controller
         self.game_keys = GameKeys(context)
-        self._evidence = FailureEvidence()
+        self._evidence = session.evidence if session else FailureEvidence()
+        self._input: ForegroundInput | None = None
         from .ui import GameUI
         self.ui = GameUI(self, RESOURCE)
 
     @property
     def stopped(self) -> bool:
+        session = active_session()
+        if session is not None:
+            return session.stopped()
         return bool(self.context.tasker.stopping)
+
+    def _foreground_guard(self) -> None:
+        session = active_session()
+        if session is not None:
+            session.wait(require_foreground=True)
+
+    def _foreground_input(self) -> ForegroundInput:
+        if self._input is None:
+            self._input = ForegroundInput(
+                self.controller,
+                lambda: self.stopped,
+                bindings=self.game_keys,
+            )
+        return self._input
+
+    def sleep(self, seconds: float) -> None:
+        if seconds > 0:
+            task_time.sleep(seconds)
 
     def log(self, text: str, *, detail: bool = False, ui_text: str | None = None) -> None:
         stopped = self.stopped
@@ -36,10 +134,195 @@ class Runtime:
             )
 
     def capture(self):
+        session = active_session()
+        if session is not None:
+            session.wait()
         job = self.controller.post_screencap()
         job.wait()
         frame = self.controller.cached_image
-        return require_game_frame(frame)
+        require_game_frame(frame)
+        if session is not None:
+            session.evidence.remember_frame(frame, session.generation)
+        return frame
+
+    def click(self, x: int, y: int, *, post_delay: float = 0.45) -> bool:
+        self._foreground_guard()
+        cx, cy = _clamp_point(x, y)
+        succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
+        if succeeded and post_delay > 0:
+            self.sleep(post_delay)
+        return succeeded
+
+    def click_box(self, box: Sequence[int], *, post_delay: float = 0.45) -> bool:
+        norm = _normalize_box(box)
+        if norm is None:
+            return False
+        x, y, w, h = norm
+        return self.click(x + w // 2, y + h // 2, post_delay=post_delay)
+
+    def swipe(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        *,
+        duration_ms: int = 350,
+        post_delay: float = 0.5,
+    ) -> bool:
+        self._foreground_guard()
+        sx1, sy1 = _clamp_point(x1, y1)
+        sx2, sy2 = _clamp_point(x2, y2)
+        succeeded = bool(
+            self.controller.post_swipe(sx1, sy1, sx2, sy2, max(100, int(duration_ms))).wait().succeeded
+        )
+        if succeeded and post_delay > 0:
+            self.sleep(post_delay)
+        return succeeded
+
+    def press_key(self, target: str | int, *, post_delay: float = 0.4) -> bool:
+        self._foreground_guard()
+        if isinstance(target, int):
+            succeeded = bool(self.controller.post_click_key(target).wait().succeeded)
+        else:
+            binding = self.game_keys.get(target) if target in DEFAULTS else parse_key(target)
+            if binding.kind == "mouse":
+                succeeded = self._foreground_input().click_mouse(binding.code)
+            else:
+                succeeded = bool(self.controller.post_click_key(binding.code).wait().succeeded)
+        if succeeded and post_delay > 0:
+            self.sleep(post_delay)
+        return succeeded
+
+    def hold_key(self, target: str, seconds: float) -> bool:
+        duration = float(seconds)
+        if duration <= 0:
+            return self.press_key(target, post_delay=0.0)
+        adapter = self._foreground_input()
+        if target in DEFAULTS:
+            adapter.hold(target, duration)
+            return True
+        binding = parse_key(target)
+        adapter._down(binding)
+        try:
+            adapter.wait(duration)
+        finally:
+            adapter._up(binding)
+        return True
+
+    def key(self, name: str, post_delay: float = 0.0) -> bool:
+        return self.press_key(name, post_delay=post_delay)
+
+    def hold(self, name: str, seconds: float) -> bool:
+        return self.hold_key(name, seconds)
+
+    def ocr(
+        self,
+        *,
+        roi: Sequence[int] = FULL_ROI,
+        expected: Sequence[str] | None = None,
+        frame=None,
+    ) -> list[OCRHit]:
+        image = self.capture() if frame is None else frame
+        override = {
+            "MaaPetit_Daily_OCR": {
+                "roi": [int(v) for v in roi],
+                "expected": list(expected) if expected else [".*"],
+            }
+        }
+        detail = self.context.run_recognition("MaaPetit_Daily_OCR", image, override)
+        return _extract_ocr_hits(detail)
+
+    def find_text(
+        self,
+        patterns: str | Iterable[str],
+        *,
+        roi: Sequence[int] = FULL_ROI,
+        frame=None,
+        exact: bool = False,
+        regex: bool = False,
+    ) -> OCRHit | None:
+        pattern_list = [patterns] if isinstance(patterns, str) else list(patterns)
+        if not pattern_list:
+            return None
+        hits = self.ocr(roi=roi, frame=frame)
+        for pattern in pattern_list:
+            for hit in hits:
+                if regex:
+                    if re.search(pattern, hit.text):
+                        return hit
+                elif exact:
+                    if hit.text == pattern:
+                        return hit
+                else:
+                    if pattern in hit.text:
+                        return hit
+        return None
+
+    def click_text(
+        self,
+        patterns: str | Iterable[str],
+        *,
+        roi: Sequence[int] = FULL_ROI,
+        post_delay: float = 0.65,
+        frame=None,
+        exact: bool = False,
+        regex: bool = False,
+    ) -> OCRHit | None:
+        hit = self.find_text(patterns, roi=roi, frame=frame, exact=exact, regex=regex)
+        if hit is None:
+            return None
+        if self.click_box(hit.box, post_delay=post_delay):
+            return hit
+        return None
+
+    def wait_for_text(
+        self,
+        patterns: str | Iterable[str],
+        *,
+        roi: Sequence[int] = FULL_ROI,
+        timeout: float = 5.0,
+        interval: float = 0.45,
+        exact: bool = False,
+        regex: bool = False,
+    ) -> OCRHit | None:
+        deadline = task_time.monotonic() + max(0.1, float(timeout))
+        while not self.stopped:
+            hit = self.find_text(patterns, roi=roi, exact=exact, regex=regex)
+            if hit is not None:
+                return hit
+            if task_time.monotonic() >= deadline:
+                return None
+            self.sleep(interval)
+        return None
+
+    def find_template(
+        self,
+        templates: str | Sequence[str],
+        *,
+        roi: Sequence[int] = FULL_ROI,
+        threshold: float = 0.8,
+        frame=None,
+    ) -> tuple[int, int, int, int] | None:
+        tpl_list = [templates] if isinstance(templates, str) else list(templates)
+        image_root = RESOURCE / "image"
+        existing = [tpl for tpl in tpl_list if (image_root / tpl).is_file()]
+        if not existing:
+            return None
+        image = self.capture() if frame is None else frame
+        override = {
+            "MaaPetit_UITemplate": {
+                "custom_recognition_param": {
+                    "roi": [int(v) for v in roi],
+                    "template": existing,
+                    "threshold": threshold,
+                }
+            }
+        }
+        detail = self.context.run_recognition("MaaPetit_UITemplate", image, override)
+        if detail and detail.hit:
+            return _normalize_box(getattr(detail, "box", None))
+        return None
 
     def diagnostic(self, category: str, reason: str, image=None, details=None):
         return self._evidence.save(category, reason, image=image, details=details)

@@ -1,10 +1,367 @@
 {
   "option": {
+    "Daily_Modules": {
+      "type": "checkbox",
+      "label": "T0 基础打卡（纯 UI）",
+      "description": "每日 06:00 刷新的纯 UI 刚需打卡项目，零走位、防遗漏。",
+      "default_case": [
+        "vip_card",
+        "activity_center",
+        "daily_shop",
+        "little_corner",
+        "letter_box",
+        "lemi_footprints"
+      ],
+      "cases": [
+        {
+          "name": "vip_card",
+          "label": "种星月卡与启动弹窗",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "vip_card": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "activity_center",
+          "label": "活动中心每日签到与成长礼",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "activity_center": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "daily_shop",
+          "label": "每日 0 元转盘券与星锚限购",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "daily_shop": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "little_corner",
+          "label": "小街角浏览点赞与领奖",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "little_corner": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "letter_box",
+          "label": "飞件箱一键领取",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "letter_box": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "lemi_footprints",
+          "label": "络米足迹与成就一键领奖",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "lemi_footprints": true
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Daily_T1_Modules": {
+      "type": "checkbox",
+      "label": "T1 省精力进阶日常",
+      "description": "针对测试中最高频重复的农田委托、星订单、菜市、街市与足迹任务路由。",
+      "default_case": [
+        "scarecrow_farm",
+        "star_express",
+        "crop_market",
+        "galactic_bazaar",
+        "footprint_router"
+      ],
+      "cases": [
+        {
+          "name": "scarecrow_farm",
+          "label": "守耕稻草人委托云果浇水",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "scarecrow_farm": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "star_express",
+          "label": "星订单本星接单与评价领奖",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "star_express": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "crop_market",
+          "label": "格连菜市查价与阈值出货",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "crop_market": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "galactic_bazaar",
+          "label": "星空街市每日交游与免费转盘",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "galactic_bazaar": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "footprint_router",
+          "label": "络米足迹智能路由（A/B 级自动分发）",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "footprint_router": true
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Daily_T2_Modules": {
+      "type": "checkbox",
+      "label": "T2 可选定点扩展",
+      "description": "热贝尔每日 3 次开石、友邻日常闲聊及露卡树浇灌检查（默认关闭，按需勾选）。",
+      "default_case": [],
+      "cases": [
+        {
+          "name": "rebel_stone",
+          "label": "热贝尔每日开石（最多 3 块）",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "rebel_stone": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "npc_social",
+          "label": "附近友邻日常闲聊",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "npc_social": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "luca_tree",
+          "label": "露卡树浇灌检查",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "modules": {
+                  "luca_tree": true
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Daily_BuyStarAnchors": {
+      "type": "select",
+      "label": "每日星锚阶梯限购",
+      "description": "商店每日星锚阶梯价为 100 / 200 / 200（上限 3 个）；默认不主动消耗货币。",
+      "default_case": "0",
+      "cases": [
+        {
+          "name": "0",
+          "label": "不购买（仅领免费项）",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "buy_star_anchors": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "1",
+          "label": "仅买第 1 个（低价档）",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "buy_star_anchors": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "买满每日 3 个（兼做积极靠岸任务）",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "buy_star_anchors": 3
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Daily_CropMarketMinRatio": {
+      "type": "select",
+      "label": "格连菜市出货涨价阈值",
+      "description": "格连菜市每日 12:00/20:00 刷新菜价（收购上限 200），达到设定比例才自动出售。",
+      "default_case": "0",
+      "cases": [
+        {
+          "name": "0",
+          "label": "仅查价记录（不自动卖出）",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "crop_market_min_ratio": 0
+              }
+            },
+            "MaaPetit_CropMarket": {
+              "custom_action_param": {
+                "crop_market_min_ratio": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "150",
+          "label": "≥ 150%（+50%）自动出货",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "crop_market_min_ratio": 150
+              }
+            },
+            "MaaPetit_CropMarket": {
+              "custom_action_param": {
+                "crop_market_min_ratio": 150
+              }
+            }
+          }
+        },
+        {
+          "name": "200",
+          "label": "≥ 200%（翻倍暴利档）自动出货",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "crop_market_min_ratio": 200
+              }
+            },
+            "MaaPetit_CropMarket": {
+              "custom_action_param": {
+                "crop_market_min_ratio": 200
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Daily_StarExpressMaxOrders": {
+      "type": "select",
+      "label": "星订单本星接单上限",
+      "description": "每次打开星订单最多自动接取的本星订单数量（常规每日上限 3 单）。",
+      "default_case": "3",
+      "cases": [
+        {
+          "name": "1",
+          "label": "1 单",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "star_express_max_orders": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "2",
+          "label": "2 单",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "star_express_max_orders": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "3 单",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "star_express_max_orders": 3
+              }
+            }
+          }
+        }
+      ]
+    },
     "Daily_ReturnHome": {
       "type": "switch",
       "label": "执行前确认主界面",
-      "description": "开始执行日常流程前，检测并尝试返回游戏主界面。",
-      "default": "Yes",
+      "description": "开始执行日常流程前，检测并尝试清理弹窗返回游戏主界面。",
+      "default_case": "Yes",
       "cases": [
         {
           "name": "Yes",
@@ -29,13 +386,175 @@
           }
         }
       ]
+    },
+    "Daily_SkipCompletedToday": {
+      "type": "switch",
+      "label": "跳过今日已完成项",
+      "description": "按每日 06:00 刷新记录执行状态；开启后重复运行将跳过本游戏日已完成的模块。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "skip_completed_today": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "skip_completed_today": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Daily_LittleCornerBrowseCount": {
+      "type": "select",
+      "label": "小街角浏览次数",
+      "description": "在小街角自动滑动浏览并尝试点赞/收藏的屏数。",
+      "default_case": "5",
+      "cases": [
+        {
+          "name": "3",
+          "label": "3 次",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "little_corner_browse_count": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "5",
+          "label": "5 次",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "little_corner_browse_count": 5
+              }
+            }
+          }
+        },
+        {
+          "name": "8",
+          "label": "8 次",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "little_corner_browse_count": 8
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Daily_DeleteReadMail": {
+      "type": "switch",
+      "label": "飞件箱领取后删除已读",
+      "description": "在飞件箱执行【一键领取】后，自动点击【删除已读】清理空邮件。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "delete_read_mail": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_DailyRoutine": {
+              "custom_action_param": {
+                "delete_read_mail": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Fishing_MaxCasts": {
+      "type": "select",
+      "label": "单轮抛竿次数",
+      "description": "定点自动钓鱼单次运行的最大抛竿次数（背包满或工具损坏会自动提前停手）。",
+      "default_case": "20",
+      "cases": [
+        {
+          "name": "10",
+          "label": "10 竿",
+          "pipeline_override": {
+            "MaaPetit_Fishing": {
+              "custom_action_param": {
+                "max_casts": 10
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "20 竿",
+          "pipeline_override": {
+            "MaaPetit_Fishing": {
+              "custom_action_param": {
+                "max_casts": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "50 竿",
+          "pipeline_override": {
+            "MaaPetit_Fishing": {
+              "custom_action_param": {
+                "max_casts": 50
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Inspect_Tag": {
+      "type": "input",
+      "label": "校准截图标签",
+      "description": "导出到 debug/calibration/ 时的文件名前缀，便于区分主界面、手机、菜市等页面。",
+      "inputs": [
+        {
+          "name": "tag",
+          "label": "页面标签",
+          "default": "screen"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_InspectUI": {
+          "custom_action_param": {
+            "save_snapshot": true,
+            "tag": "{tag}"
+          }
+        }
+      }
     }
   },
   "task": [
     {
       "name": "daily_routine",
       "label": "日常一条龙",
-      "description": "执行《星布谷地》日常一条龙框架流程。",
+      "description": "执行《星布谷地》T0+T1+可选 T2 日常一条龙：月卡/活动签到/免费转盘券/星锚、守耕稻草人浇水、星订单、格连菜市、星空街市交游、足迹智能路由、小街角、飞件箱与络米足迹领奖。",
       "group": [
         "daily"
       ],
@@ -44,12 +563,110 @@
       "controller": [
         "petit_windows"
       ],
+      "pipeline_override": {
+        "MaaPetit_DailyRoutine": {
+          "custom_action_param": {
+            "modules": {
+              "vip_card": false,
+              "activity_center": false,
+              "daily_shop": false,
+              "scarecrow_farm": false,
+              "star_express": false,
+              "crop_market": false,
+              "galactic_bazaar": false,
+              "footprint_router": false,
+              "rebel_stone": false,
+              "npc_social": false,
+              "luca_tree": false,
+              "little_corner": false,
+              "letter_box": false,
+              "lemi_footprints": false
+            }
+          }
+        }
+      },
       "option": [
-        "FocusLostBehavior",
+        "Daily_Modules",
+        "Daily_T1_Modules",
+        "Daily_T2_Modules",
+        "Daily_BuyStarAnchors",
+        "Daily_CropMarketMinRatio",
+        "Daily_StarExpressMaxOrders",
         "Daily_ReturnHome",
+        "Daily_SkipCompletedToday",
+        "Daily_LittleCornerBrowseCount",
+        "Daily_DeleteReadMail",
+        "GameKey_Phone",
         "GameKey_Map",
         "GameKey_Backpack",
         "GameKey_Interact"
+      ]
+    },
+    {
+      "name": "crop_market_check",
+      "label": "格连菜市查价与出货",
+      "description": "适合每日 12:00 / 20:00 菜价刷新后单独运行，检测 14 种菜市作物涨跌幅并按阈值出货。",
+      "group": [
+        "daily"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_CropMarket",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "Daily_CropMarketMinRatio",
+        "GameKey_Map",
+        "GameKey_Interact"
+      ]
+    },
+    {
+      "name": "galactic_bazaar_daily",
+      "label": "星空街市每日交游",
+      "description": "单独前往星空街市，完成落地签到、免费转转盘与每日交游街乐果冻领奖。",
+      "group": [
+        "daily"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_GalacticBazaar",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "GameKey_Map",
+        "GameKey_Phone"
+      ]
+    },
+    {
+      "name": "fishing_spot",
+      "label": "定点自动钓鱼",
+      "description": "面向水面站定并手持鱼竿后启动，自动抛竿、检测水面咬钩波动或提示、提竿收线并清理渔获弹窗。",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_Fishing",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "Fishing_MaxCasts"
+      ]
+    },
+    {
+      "name": "inspect_daily_ui",
+      "label": "一键采图与 OCR 校准导出",
+      "description": "保存当前 1280×720（自动遮挡 UID）截图及全屏每条 OCR 文本坐标 JSON 到 debug/calibration/，便于开服快速校准 ROI 与模板。",
+      "group": [
+        "developer"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_InspectUI",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "Inspect_Tag"
       ]
     }
   ]

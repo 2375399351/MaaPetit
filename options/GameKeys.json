@@ -1,9 +1,61 @@
 {
   "option": {
+    "GameKey_Phone": {
+      "type": "select",
+      "label": "手机键",
+      "description": "打开游戏内手机桌面的快捷键（用于进入活动中心、络米足迹、小街角、奇物商城等应用）。",
+      "default_case": "tab",
+      "cases": [
+        {
+          "name": "tab",
+          "label": "TAB",
+          "pipeline_override": {
+            "MaaPetit_Key_Phone": {
+              "custom_action_param": {
+                "key": "tab"
+              }
+            }
+          }
+        },
+        {
+          "name": "p",
+          "label": "P",
+          "pipeline_override": {
+            "MaaPetit_Key_Phone": {
+              "custom_action_param": {
+                "key": "p"
+              }
+            }
+          }
+        },
+        {
+          "name": "esc",
+          "label": "ESC",
+          "pipeline_override": {
+            "MaaPetit_Key_Phone": {
+              "custom_action_param": {
+                "key": "esc"
+              }
+            }
+          }
+        },
+        {
+          "name": "f1",
+          "label": "F1",
+          "pipeline_override": {
+            "MaaPetit_Key_Phone": {
+              "custom_action_param": {
+                "key": "f1"
+              }
+            }
+          }
+        }
+      ]
+    },
     "GameKey_Map": {
       "type": "select",
       "label": "地图键",
-      "default": "m",
+      "default_case": "m",
       "cases": [
         {
           "name": "m",
@@ -43,7 +95,7 @@
     "GameKey_Backpack": {
       "type": "select",
       "label": "背包键",
-      "default": "b",
+      "default_case": "b",
       "cases": [
         {
           "name": "b",
@@ -83,7 +135,7 @@
     "GameKey_Interact": {
       "type": "select",
       "label": "交互键",
-      "default": "f",
+      "default_case": "f",
       "cases": [
         {
           "name": "f",

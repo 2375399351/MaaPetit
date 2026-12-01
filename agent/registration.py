@@ -76,7 +76,7 @@ def agent_action(name, *, stop_on_failure=False):
                             raise
                         if (session and not result and not session.stopped()
                                 and session.evidence.saved == saved
-                                and name not in {"nikki.daily_config", "nikki.feature_settings"}):
+                                and name not in {"maapetit.daily_config", "maapetit.feature_settings"}):
                             session.evidence.save("action_failed", "动作返回失败", details={
                                 "node": argv.node_name, "action": name,
                                 "phase": "after_action_return"}, generation=session.generation)

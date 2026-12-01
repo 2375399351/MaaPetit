@@ -24,20 +24,56 @@
     ],
     "action": "DoNothing"
   },
+  "MaaPetit_UITemplate": {
+    "recognition": "Custom",
+    "custom_recognition": "maapetit.ui_template",
+    "custom_recognition_param": {
+      "roi": [
+        0,
+        0,
+        1280,
+        720
+      ],
+      "template": "empty.png",
+      "threshold": 0.8
+    },
+    "action": "DoNothing"
+  },
   "MaaPetit_MainDetected": {
     "recognition": "OCR",
     "expected": [
+      "手机",
       "背包",
       "地图",
-      "好友",
-      "手机",
-      "任务"
+      "络米足迹",
+      "活动中心",
+      "星订单",
+      "小街角",
+      "备忘录",
+      "相机"
     ],
     "roi": [
       0,
       0,
       1280,
       720
+    ],
+    "action": "DoNothing"
+  },
+  "MaaPetit_RewardLayer": {
+    "recognition": "OCR",
+    "expected": [
+      "点击空白处继续",
+      "点击任意位置继续",
+      "点击继续",
+      "领取奖励",
+      "种星月卡"
+    ],
+    "roi": [
+      180,
+      100,
+      920,
+      580
     ],
     "action": "DoNothing"
   },
@@ -52,8 +88,73 @@
     "action": "Custom",
     "custom_action": "DailyRoutineAction",
     "custom_action_param": {
-      "check_main_ui": true
+      "check_main_ui": true,
+      "skip_completed_today": false,
+      "delete_read_mail": false,
+      "little_corner_browse_count": 5,
+      "buy_star_anchors": 0,
+      "star_express_max_orders": 3,
+      "crop_market_min_ratio": 0,
+      "bazaar_auto_chat": false,
+      "npc_gift_enabled": false,
+      "modules": {
+        "vip_card": true,
+        "activity_center": true,
+        "daily_shop": true,
+        "scarecrow_farm": true,
+        "star_express": true,
+        "crop_market": true,
+        "galactic_bazaar": true,
+        "footprint_router": true,
+        "rebel_stone": false,
+        "npc_social": false,
+        "luca_tree": false,
+        "little_corner": true,
+        "letter_box": true,
+        "lemi_footprints": true
+      }
     },
-    "timeout": 60000
+    "timeout": 480000
+  },
+  "MaaPetit_CropMarket": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.daily_module",
+    "custom_action_param": {
+      "module": "crop_market",
+      "crop_market_min_ratio": 0
+    },
+    "timeout": 120000
+  },
+  "MaaPetit_GalacticBazaar": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.daily_module",
+    "custom_action_param": {
+      "module": "galactic_bazaar",
+      "bazaar_auto_chat": false
+    },
+    "timeout": 120000
+  },
+  "MaaPetit_Fishing": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.fishing",
+    "custom_action_param": {
+      "max_casts": 20,
+      "bite_timeout": 22.0,
+      "diff_threshold": 24.0
+    },
+    "timeout": 1800000
+  },
+  "MaaPetit_InspectUI": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "InspectUIAction",
+    "custom_action_param": {
+      "save_snapshot": true,
+      "tag": "screen"
+    },
+    "timeout": 30000
   }
 }

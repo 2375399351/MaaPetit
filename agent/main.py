@@ -17,6 +17,7 @@ from maa.toolkit import Toolkit
 
 import agent.action.daily_config
 import agent.action.daily_tasks
+import agent.action.fishing
 import agent.action.game_key
 import agent.action.start_game
 import agent.recognition.ui_template

@@ -2,7 +2,7 @@
   "MaaPetit_FocusLost": {
     "recognition": "DirectHit",
     "action": "Custom",
-    "custom_action": "nikki.feature_settings",
+    "custom_action": "maapetit.feature_settings",
     "custom_action_param": {
       "mode": "pause"
     }

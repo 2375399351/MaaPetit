@@ -1,4 +1,12 @@
 {
+  "MaaPetit_Key_Phone": {
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "phone",
+      "key": "tab"
+    }
+  },
   "MaaPetit_Key_Map": {
     "action": "Custom",
     "custom_action": "PressConfiguredKeyAction",

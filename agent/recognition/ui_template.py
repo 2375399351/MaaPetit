@@ -11,7 +11,7 @@ from daily.settings import ROOT
 from vision import prepared_template
 
 
-@agent_recognition("nikki.ui_template")
+@agent_recognition("maapetit.ui_template")
 class UITemplateRecognition(CustomRecognition):
     def analyze(self, context, argv):
         del context
