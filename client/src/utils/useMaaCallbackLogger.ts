@@ -22,7 +22,7 @@ import {
   markdownToHtmlWithLocalImages,
 } from '@/services/contentResolver';
 import { hasRichTextFeatures } from '@/utils/richText';
-import { taskFailureHint } from '@/utils/taskFailureHints';
+import { buildTaskFailureHint } from '@/utils/taskFailureHints';
 import { withTimeout } from '@/utils/withTimeout';
 import { subscribeBackendEvent } from '@/utils/backendEvent';
 import type { FocusTemplate, FocusDisplayChannel } from '@/types/interface';
@@ -568,7 +568,13 @@ function handleCallback(
         .find((instance) => instance.id === instanceId)
         ?.selectedTasks.find((task) => task.id === selectedTaskId);
       if (selectedTask) {
-        addLog(instanceId, { type: 'info', message: taskFailureHint(selectedTask.taskName) });
+        const hint = buildTaskFailureHint({
+          entryName: selectedTask.taskName,
+          taskLabel: taskName || selectedTask.taskName,
+        });
+        if (hint) {
+          addLog(instanceId, { type: 'info', message: hint });
+        }
       }
       break;
     }

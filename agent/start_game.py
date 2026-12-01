@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from threading import Timer
@@ -20,7 +21,10 @@ REPORT = ROOT / "logs/startup" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from file_io import write_json
 
-PROGRAMS = ("PetitPlanet.exe", "X6Game.exe", "X6Game-Win64-Shipping.exe")
+PROGRAMS = ("PetitPlanet.exe",)
+GAME_CLASSES = ("UnityWndClass", "UnrealWindow")
+LAUNCHER_EXECUTABLES = {"hyp.exe", "launcher.exe"}
+HYP_GAME_BIZ = "hyg_cn"
 
 
 def save_record(record):
@@ -135,17 +139,17 @@ def game_window():
         class_name = ctypes.create_unicode_buffer(257)
         if (user32.IsWindowVisible(hwnd)
                 and user32.GetClassNameW(hwnd, class_name, len(class_name))
-                and class_name.value == "UnrealWindow"
+                and class_name.value in GAME_CLASSES
                 and user32.GetWindowTextW(hwnd, title, len(title))
                 and re.fullmatch(r"\s*(Petit Planet|星布谷地)\s*", title.value)):
             rect = wintypes.RECT()
             if user32.IsIconic(hwnd):
-                # Minimized Unreal windows may report an empty client area.
-                found.append(int(hwnd))
+                # Minimized game windows may report an empty client area.
+                found.append((int(hwnd), class_name.value))
             elif user32.GetClientRect(hwnd, ctypes.byref(rect)):
                 width, height = rect.right-rect.left, rect.bottom-rect.top
                 if width >= 640 and height >= 360:
-                    found.append(int(hwnd))
+                    found.append((int(hwnd), class_name.value))
         return True
 
     if not user32.EnumWindows(visit, 0):
@@ -154,27 +158,36 @@ def game_window():
 
 
 def resolve_program(value):
-    """Accept the official launcher, including migration from old client paths."""
+    """Accept the official miHoYo Launcher (HoYoPlay), or locate it from PetitPlanet.exe."""
     if value:
         path = Path(os.path.expandvars(value.strip().strip('"'))).expanduser()
         if path.is_file():
-            if path.name.lower() == "launcher.exe":
+            if path.name.lower() in LAUNCHER_EXECUTABLES:
                 return path.resolve()
             if path.name.lower() in {name.lower() for name in PROGRAMS}:
                 for folder in path.resolve().parents:
                     candidate = folder / "launcher.exe"
                     if candidate.is_file():
                         return candidate
-        raise ValueError("请选择官方启动器 launcher.exe；不能直接运行游戏客户端。")
+        raise ValueError("请选择米哈游官方启动器 launcher.exe（或游戏目录内的 PetitPlanet.exe）。")
     import winreg
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\PetitPlanet Launcher") as key:
-            folder = Path(winreg.QueryValueEx(key, "")[0])
-            candidate = folder / "launcher.exe"
-            if candidate.is_file():
-                return candidate.resolve()
-    except OSError:
-        pass
+    for subkey, value_name in (
+        (r"Software\miHoYo\HYP\1_1", "InstallPath"),
+        (r"Software\miHoYo\HYP\1_1\hyg_cn", "GameInstallPath"),
+        (r"Software\PetitPlanet Launcher", ""),
+    ):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+                raw = winreg.QueryValueEx(key, value_name)[0]
+                if not raw:
+                    continue
+                folder = Path(raw)
+                for base in (folder, *folder.parents):
+                    candidate = base / "launcher.exe"
+                    if candidate.is_file():
+                        return candidate.resolve()
+        except OSError:
+            pass
     config_path = Path(os.environ.get("LOCALAPPDATA", "")) / "PetitPlanet Launcher/config.ini"
     config = configparser.ConfigParser(interpolation=None)
     if config_path.is_file():
@@ -186,7 +199,7 @@ def resolve_program(value):
                 candidate = base / "launcher.exe"
                 if candidate.is_file():
                     return candidate.resolve()
-    raise ValueError("未找到官方启动器，请在启动游戏任务中选择 launcher.exe。")
+    raise ValueError("未找到米哈游官方启动器，请在启动游戏任务中选择 launcher.exe。")
 
 
 class LauncherWindows:
@@ -236,7 +249,7 @@ class LauncherWindows:
                     name, length = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
                     if self.kernel32.QueryFullProcessImageNameW(process, 0, name, ctypes.byref(length)):
                         path = Path(name.value)
-                        if (path.name.lower() in {"xstarter.exe", "launcher.exe"}
+                        if (path.name.lower() in LAUNCHER_EXECUTABLES
                                 and path.is_relative_to(self.folder)):
                             found.append((width*height, int(hwnd)))
                 finally:
@@ -340,7 +353,7 @@ def launch_game(program, timeout, record):
     windows = LauncherWindows(program.parent)
     hwnd = windows.find()
     if not hwnd:
-        os.startfile(str(program), cwd=str(program.parent))
+        subprocess.Popen([str(program), f"--game={HYP_GAME_BIZ}"], cwd=str(program.parent))
     record["stage"] = "wait_launcher"
     save_record(record)
     runtime, remaining = None, float(timeout)
@@ -349,10 +362,11 @@ def launch_game(program, timeout, record):
     clicks = {"start": 0, "update": 0}
     paused = False
     while remaining > 0:
-        game_hwnd = game_window()
-        if game_hwnd:
+        found_game = game_window()
+        if found_game:
+            game_hwnd, game_class = found_game
             record.update(success=True, stage="game_window", clicks=clicks,
-                          game_hwnd=game_hwnd, game_class="UnrealWindow",
+                          game_hwnd=game_hwnd, game_class=game_class,
                           remaining_seconds=max(0, remaining))
             save_record(record)
             return
@@ -409,7 +423,8 @@ def prepare_game(timeout, record):
     restarts = 0
     record.update(success=False, stage="enter_game")
     save_record(record)
-    hwnd = game_window()
+    found_game = game_window()
+    hwnd, game_class = found_game if found_game else (None, None)
     while hwnd and remaining >= 30:
         preparing_at = time.monotonic()
         with startup_step(record, "focus_game"):
@@ -421,11 +436,11 @@ def prepare_game(timeout, record):
             if not resource.post_bundle(ROOT / "resource").wait().succeeded:
                 raise RuntimeError("无法加载进入游戏所需的资源。")
             with local_registration(resource) as handlers:
+                from action import daily_config as _daily_config
                 from action import start_game as _start_game
-                from action import gameplay as _gameplay
                 from action import game_key as _game_key
                 from recognition import ui_template as _ui_template
-        record.update(game_hwnd=hwnd, screencap="ScreenDC")
+        record.update(game_hwnd=hwnd, game_class=game_class, screencap="ScreenDC")
         with startup_step(record, "connect_game"):
             # Startup pauses outside the foreground. ScreenDC avoids the
             # FramePool initialization crash observed in the helper process.
@@ -441,7 +456,7 @@ def prepare_game(timeout, record):
         remaining -= time.monotonic()-preparing_at
         if remaining < 30:
             break
-        action = handlers["nikki.start_game"]
+        action = handlers["maapetit.start_game"]
         record["stage"] = "enter_game"
         save_record(record)
         try:
@@ -459,11 +474,11 @@ def prepare_game(timeout, record):
                 action.callback_finished.wait()
                 tasker.post_stop().wait()
             record["stage"] = "enter_game"
-        remaining -= action.elapsed_seconds
-        if not action.restart_requested:
+        remaining -= getattr(action, "elapsed_seconds", 0.0)
+        if not getattr(action, "restart_requested", False):
             if result and result.status.succeeded:
                 record.update(success=True, stage="ready", restarts=restarts,
-                              game_hwnd=hwnd, game_class="UnrealWindow")
+                              game_hwnd=hwnd, game_class=game_class)
                 return
             raise RuntimeError("尚未完成进入游戏，请检查 logs/startup 中的记录和截图。")
 
@@ -481,11 +496,11 @@ def prepare_game(timeout, record):
         deadline = waiting_at+remaining
         while time.monotonic() < deadline:
             disappeared = disappeared or not user32.IsWindow(previous_hwnd)
-            candidate = game_window()
-            if candidate and (candidate != previous_hwnd or disappeared):
-                hwnd = candidate
+            candidate_found = game_window()
+            if candidate_found and (candidate_found[0] != previous_hwnd or disappeared):
+                hwnd, game_class = candidate_found
                 remaining -= time.monotonic()-waiting_at
-                record.update(stage="enter_game", game_hwnd=hwnd)
+                record.update(stage="enter_game", game_hwnd=hwnd, game_class=game_class)
                 break
             if not disappeared and time.monotonic()-waiting_at >= 15:
                 raise RuntimeError("重启确认后原游戏窗口仍未关闭，请检查游戏提示。")
@@ -510,10 +525,11 @@ def main():
         timeout = int(options.get("StartGameTimeout", {}).get("seconds", 900))
         if not 30 <= timeout <= 900:
             raise ValueError("启动等待上限应在30至900秒之间。")
-        window = game_window()
-        if window:
+        found_game = game_window()
+        if found_game:
+            window, game_class = found_game
             record.update(success=True, already_running=True,
-                          game_hwnd=window, game_class="UnrealWindow")
+                          game_hwnd=window, game_class=game_class)
         else:
             program = resolve_program(options.get("StartGameProgram", {}).get("path", ""))
             launch_game(program, timeout, record)

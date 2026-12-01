@@ -85,7 +85,7 @@ class ForegroundInput:
             raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
         class_name = ctypes.create_unicode_buffer(257)
         if (not self.user32.GetClassNameW(self.hwnd, class_name, len(class_name))
-                or class_name.value != "UnrealWindow"):
+                or class_name.value not in {"UnityWndClass", "UnrealWindow"}):
             raise NavigationError("当前连接的窗口不是游戏客户端，请重新连接星布谷地。")
         length = self.user32.GetWindowTextLengthW(self.hwnd)
         if not 0 < length <= 256:

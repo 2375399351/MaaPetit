@@ -2,19 +2,14 @@
   "MaaPetit_StartGame": {
     "recognition": "DirectHit",
     "action": "Custom",
-    "custom_action": "nikki.start_game",
+    "custom_action": "maapetit.start_game",
     "custom_action_param": {"timeout": 900}
   },
   "MaaPetit_StartGame_Enter": {
     "recognition": "OCR",
     "roi": [150, 360, 980, 340],
     "expected": "点击.*进入游戏|点击.*开始游戏|[Tt]ap.*[Ee]nter|[Cc]lick.*[Ee]nter",
-    "action": "Custom",
-    "custom_action": "nikki.ui_click",
-    "custom_action_param": {
-      "ready": "MaaPetit_MainDetected",
-      "source": "MaaPetit_StartGame_Enter"
-    },
+    "action": "Click",
     "post_delay": 1000
   },
   "MaaPetit_StartGame_Intro": {
@@ -26,7 +21,7 @@
   "MaaPetit_StartGame_Loading": {
     "recognition": "OCR",
     "roi": [300, 560, 680, 130],
-    "expected": "正在[进進]入奇[迹跡]大[陆陸]",
+    "expected": "正在[进進]入|加载中|加載中",
     "action": "DoNothing"
   },
   "MaaPetit_StartGame_UpdateTitle": {
@@ -56,12 +51,7 @@
     "recognition": "And",
     "all_of": ["MaaPetit_StartGame_UpdateDialog", "MaaPetit_StartGame_UpdateButton"],
     "box_index": 1,
-    "action": "Custom",
-    "custom_action": "nikki.ui_click",
-    "custom_action_param": {
-      "ready": "MaaPetit_StartGame_UpdateNext",
-      "source": "MaaPetit_StartGame_UpdateConfirm"
-    }
+    "action": "Click"
   },
   "MaaPetit_StartGame_UpdateNext": {
     "recognition": "Or",
@@ -94,12 +84,7 @@
     "recognition": "OCR",
     "roi": [320, 340, 640, 360],
     "expected": "^登录$|^登錄$",
-    "action": "Custom",
-    "custom_action": "nikki.ui_click",
-    "custom_action_param": {
-      "ready": "MaaPetit_StartGame_Enter",
-      "source": "MaaPetit_StartGame_Login"
-    },
+    "action": "Click",
     "post_delay": 1000
   }
 }
