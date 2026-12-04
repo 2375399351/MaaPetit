@@ -530,6 +530,10 @@ class Exploration(Runtime):
     AUTO_EAT_COOLDOWN = 2.80
     AUTO_JUMP_INTERVAL = 0.10
     AUTO_JUMP_COOLDOWN = 0.55
+    AUTO_CATCH_INTERVAL = 0.08
+    AUTO_CATCH_COOLDOWN = 0.75
+    AUTO_BUG_INTERVAL = 0.08
+    AUTO_BUG_COOLDOWN = 0.75
     TYPING_COOLDOWN = 0.30
     TEARDROP_COOLDOWN = 0.48
     CHOICE_COOLDOWN = 0.48
@@ -540,6 +544,8 @@ class Exploration(Runtime):
         self._pickup = PickupDetector()
         self._fishing_vision = None
         self._food_vision = None
+        self._tongs_vision = None
+        self._bug_vision = None
 
     @staticmethod
     def _bubble_text_sig(frame: np.ndarray | None) -> np.ndarray | None:
@@ -657,7 +663,17 @@ class Exploration(Runtime):
         fishing_on = self._feature_enabled("MaaPetit_Assist_Fishing", False)
         auto_eat_on = self._feature_enabled("MaaPetit_Assist_AutoEat", False)
         auto_jump_on = self._feature_enabled("MaaPetit_Assist_AutoJump", False)
-        if not dialogue_on and not pickup_on and not fishing_on and not auto_eat_on and not auto_jump_on:
+        auto_catch_on = self._feature_enabled("MaaPetit_Assist_AutoCatch", False)
+        auto_bug_on = self._feature_enabled("MaaPetit_Assist_AutoBug", False)
+        if (
+            not dialogue_on
+            and not pickup_on
+            and not fishing_on
+            and not auto_eat_on
+            and not auto_jump_on
+            and not auto_catch_on
+            and not auto_bug_on
+        ):
             self.log("未开启任何辅助功能，常驻助手已退出。")
             return True
         if dialogue_on and not self._detector.ready:
@@ -688,7 +704,27 @@ class Exploration(Runtime):
             from jump_vision import has_jump_prompt
         else:
             has_jump_prompt = None
-        if not dialogue_on and not pickup_on and not fishing_on and not auto_eat_on and not auto_jump_on:
+        if auto_catch_on:
+            from tongs_vision import TongsVision
+            self._tongs_vision = TongsVision()
+            if not self._tongs_vision.ready:
+                self.log("缺少赶海识别模板（resource/image/exploration/tongs_*.png），自动赶海将跳过。")
+                auto_catch_on = False
+        if auto_bug_on:
+            from tongs_vision import BugNetVision
+            self._bug_vision = BugNetVision()
+            if not self._bug_vision.ready:
+                self.log("缺少捕虫识别模板（resource/image/exploration/bug_*.png），自动捕虫将跳过。")
+                auto_bug_on = False
+        if (
+            not dialogue_on
+            and not pickup_on
+            and not fishing_on
+            and not auto_eat_on
+            and not auto_jump_on
+            and not auto_catch_on
+            and not auto_bug_on
+        ):
             return False
 
         adapter = self._foreground_input()
@@ -726,6 +762,10 @@ class Exploration(Runtime):
             enabled_desc.append("自动吃食物（饥饿值为 0 且已配置食物时按 Z）")
         if auto_jump_on:
             enabled_desc.append("自动跳跃（右侧黄色跳跃提示出现时自动按空格）")
+        if auto_catch_on:
+            enabled_desc.append("自动赶海（手持赶海钳且出现黄色捕捉提示时自动按左键）")
+        if auto_bug_on:
+            enabled_desc.append("自动捕虫（手持捕虫网且出现黄色蝴蝶捕捉提示时自动按左键）")
         self.log(f"常驻辅助已启动：{'、'.join(enabled_desc)}。")
 
         session = active_session()
@@ -747,6 +787,12 @@ class Exploration(Runtime):
         if auto_jump_on:
             intervals["auto_jump"] = self.AUTO_JUMP_INTERVAL
             cooldowns["auto_jump"] = self.AUTO_JUMP_COOLDOWN
+        if auto_catch_on:
+            intervals["auto_catch"] = self.AUTO_CATCH_INTERVAL
+            cooldowns["auto_catch"] = self.AUTO_CATCH_COOLDOWN
+        if auto_bug_on:
+            intervals["auto_bug"] = self.AUTO_BUG_INTERVAL
+            cooldowns["auto_bug"] = self.AUTO_BUG_COOLDOWN
         schedule = PeriodicSchedule(intervals, cooldowns, now=now)
 
         advances = 0
@@ -754,6 +800,8 @@ class Exploration(Runtime):
         reels = 0
         eats = 0
         jumps = 0
+        catches = 0
+        bugs = 0
         eat_stall_streak = 0
         last_dialogue_seen_at = 0.0
         last_teardrop_sig: np.ndarray | None = None
@@ -763,7 +811,7 @@ class Exploration(Runtime):
         bg_use_click_fallback = False
 
         def _loop() -> bool:
-            nonlocal advances, pickups, reels, eats, jumps, eat_stall_streak, last_dialogue_seen_at
+            nonlocal advances, pickups, reels, eats, jumps, catches, bugs, eat_stall_streak, last_dialogue_seen_at
             nonlocal last_teardrop_sig, typing_acted_sig
             nonlocal bg_key_stall_count, bg_key_last_sig, bg_use_click_fallback
             while not self.stopped:
@@ -790,12 +838,17 @@ class Exploration(Runtime):
                     schedule.intervals["auto_eat"] = self.AUTO_EAT_INTERVAL if foreground else 1.20
                 if auto_jump_on:
                     schedule.intervals["auto_jump"] = self.AUTO_JUMP_INTERVAL if foreground else 0.40
+                if auto_catch_on:
+                    schedule.intervals["auto_catch"] = self.AUTO_CATCH_INTERVAL if foreground else 0.40
+                if auto_bug_on:
+                    schedule.intervals["auto_bug"] = self.AUTO_BUG_INTERVAL if foreground else 0.40
 
                 now = wall_time.monotonic()
                 due = schedule.due(now)
                 if not due:
                     wait_for = max(0.02, schedule.deadline() - now)
-                    if not self._assist_pause(min(wait_for, 0.08 if (fishing_on or auto_jump_on) else 0.12)):
+                    fast_mode = fishing_on or auto_jump_on or auto_catch_on or auto_bug_on
+                    if not self._assist_pause(min(wait_for, 0.08 if fast_mode else 0.12)):
                         break
                     continue
 
@@ -977,6 +1030,40 @@ class Exploration(Runtime):
                                         detail=True,
                                     )
                     schedule.checked("auto_jump", wall_time.monotonic(), acted=jump_acted)
+
+                if "auto_catch" in due and self._tongs_vision is not None:
+                    catch_acted = False
+                    now_c = wall_time.monotonic()
+                    in_dialogue_guard = dialogue_active_now or (now_c - last_dialogue_seen_at) < 0.55
+                    if not in_dialogue_guard and frame is not None and adapter.foreground() and not self.stopped:
+                        c_hit = self._tongs_vision.detect(frame)
+                        if c_hit is not None and adapter.foreground() and not self.stopped:
+                            catch_acted = adapter.click_mouse(0, seconds=0.05)
+                            if catch_acted:
+                                catches += 1
+                                if catches == 1 or catches % 15 == 0:
+                                    self.log(
+                                        f"自动赶海已触发 {catches} 次（钳子={c_hit.tool_score:.2f}，提示={c_hit.icon_score:.2f}）。",
+                                        detail=True,
+                                    )
+                    schedule.checked("auto_catch", wall_time.monotonic(), acted=catch_acted)
+
+                if "auto_bug" in due and self._bug_vision is not None:
+                    bug_acted = False
+                    now_b = wall_time.monotonic()
+                    in_dialogue_guard = dialogue_active_now or (now_b - last_dialogue_seen_at) < 0.55
+                    if not in_dialogue_guard and frame is not None and adapter.foreground() and not self.stopped:
+                        b_hit = self._bug_vision.detect(frame)
+                        if b_hit is not None and adapter.foreground() and not self.stopped:
+                            bug_acted = adapter.click_mouse(0, seconds=0.05)
+                            if bug_acted:
+                                bugs += 1
+                                if bugs == 1 or bugs % 15 == 0:
+                                    self.log(
+                                        f"自动捕虫已触发 {bugs} 次（捕虫网={b_hit.tool_score:.2f}，提示={b_hit.icon_score:.2f}）。",
+                                        detail=True,
+                                    )
+                    schedule.checked("auto_bug", wall_time.monotonic(), acted=bug_acted)
             return True
 
         try:

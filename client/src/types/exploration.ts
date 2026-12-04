@@ -31,6 +31,18 @@ export const explorationFeatures = [
     description: '跑图经过低矮障碍或草丛弹出右侧黄色跳跃提示时自动按空格翻越。',
     defaultValue: false,
   },
+  {
+    key: 'AssistAutoCatch',
+    label: '自动赶海',
+    description: '手持赶海钳且画面出现黄色捕捉提示图标时自动按左键捕捉。',
+    defaultValue: false,
+  },
+  {
+    key: 'AssistAutoBug',
+    label: '自动捕虫',
+    description: '手持捕虫网且画面出现黄色蝴蝶捕捉提示图标时自动按左键捕捉。',
+    defaultValue: false,
+  },
 ] as const;
 
 export type ExplorationFeature = typeof explorationFeatures[number]['key'];

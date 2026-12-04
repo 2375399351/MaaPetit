@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import clsx from 'clsx';
 import {
+  Bug,
   ChevronsUp,
   Clock,
   Fish,
   Hand,
   MessageSquareMore,
+  Shell,
   Store,
   Utensils,
 } from 'lucide-react';
@@ -56,6 +58,8 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
   const fishingActive = assistEnabled && !!explorationSettings.AssistFishing;
   const autoEatActive = assistEnabled && !!explorationSettings.AssistAutoEat;
   const autoJumpActive = assistEnabled && !!explorationSettings.AssistAutoJump;
+  const autoCatchActive = assistEnabled && !!explorationSettings.AssistAutoCatch;
+  const autoBugActive = assistEnabled && !!explorationSettings.AssistAutoBug;
 
   const handleToggleFeature = (feature: ExplorationFeature, next: boolean) => {
     const store = useAppStore.getState();
@@ -170,6 +174,38 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
             >
               <ChevronsUp className="h-3 w-3" />
               {autoJumpActive ? '自动跳跃·开' : '自动跳跃'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleFeature('AssistAutoCatch', !autoCatchActive)}
+              className={clsx(
+                'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                autoCatchActive
+                  ? assistStatus === 'error'
+                    ? 'border-warning/50 bg-warning/15 text-warning hover:bg-warning/25'
+                    : 'border-accent/50 bg-accent/15 text-accent hover:bg-accent/25'
+                  : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover',
+              )}
+              title={assistError || '常驻自动赶海（手持赶海钳且出现黄色捕捉图标时自动按左键）'}
+            >
+              <Shell className="h-3 w-3" />
+              {autoCatchActive ? '自动赶海·开' : '自动赶海'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleFeature('AssistAutoBug', !autoBugActive)}
+              className={clsx(
+                'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                autoBugActive
+                  ? assistStatus === 'error'
+                    ? 'border-warning/50 bg-warning/15 text-warning hover:bg-warning/25'
+                    : 'border-accent/50 bg-accent/15 text-accent hover:bg-accent/25'
+                  : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover',
+              )}
+              title={assistError || '常驻自动捕虫（手持捕虫网且出现黄色蝴蝶捕捉图标时自动按左键）'}
+            >
+              <Bug className="h-3 w-3" />
+              {autoBugActive ? '自动捕虫·开' : '自动捕虫'}
             </button>
           </>
         )}
@@ -498,6 +534,122 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
               onChange={(event) => handleToggleFeature('AssistAutoJump', event.target.checked)}
             />
             <SwitchTrack checked={autoJumpActive} />
+          </label>
+
+          <label
+            className={clsx(
+              'flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors',
+              autoCatchActive
+                ? assistStatus === 'error'
+                  ? 'border-warning/50 bg-warning/10'
+                  : 'border-accent/40 bg-accent/10'
+                : 'border-border bg-bg-primary hover:bg-bg-hover/60',
+            )}
+            title={
+              assistError ||
+              '手持赶海钳（右下角左键为钳子图标）且画面出现黄色捕捉提示图标时，自动按左键捕捉'
+            }
+          >
+            <div className="min-w-0 flex items-center gap-2">
+              <Shell
+                className={clsx(
+                  'h-4 w-4 shrink-0',
+                  autoCatchActive
+                    ? assistStatus === 'error'
+                      ? 'text-warning'
+                      : 'text-accent'
+                    : 'text-text-secondary',
+                )}
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-medium text-text-primary">常驻自动赶海</span>
+                  {autoCatchActive && (
+                    <span
+                      className={clsx(
+                        'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                        assistStatus === 'running'
+                          ? 'bg-accent/15 text-accent'
+                          : assistStatus === 'error'
+                            ? 'bg-warning/15 text-warning'
+                            : 'bg-bg-secondary text-text-muted',
+                      )}
+                    >
+                      {explorationStatusLabels[assistStatus]}
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-[10px] text-text-muted">
+                  手持赶海钳且出现黄色捕捉提示时自动按左键
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              className="peer sr-only"
+              checked={autoCatchActive}
+              onChange={(event) => handleToggleFeature('AssistAutoCatch', event.target.checked)}
+            />
+            <SwitchTrack checked={autoCatchActive} />
+          </label>
+
+          <label
+            className={clsx(
+              'flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors',
+              autoBugActive
+                ? assistStatus === 'error'
+                  ? 'border-warning/50 bg-warning/10'
+                  : 'border-accent/40 bg-accent/10'
+                : 'border-border bg-bg-primary hover:bg-bg-hover/60',
+            )}
+            title={
+              assistError ||
+              '手持捕虫网（右下角左键为捕虫网图标）且画面出现黄色蝴蝶捕捉提示图标时，自动按左键捕捉'
+            }
+          >
+            <div className="min-w-0 flex items-center gap-2">
+              <Bug
+                className={clsx(
+                  'h-4 w-4 shrink-0',
+                  autoBugActive
+                    ? assistStatus === 'error'
+                      ? 'text-warning'
+                      : 'text-accent'
+                    : 'text-text-secondary',
+                )}
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-medium text-text-primary">常驻自动捕虫</span>
+                  {autoBugActive && (
+                    <span
+                      className={clsx(
+                        'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                        assistStatus === 'running'
+                          ? 'bg-accent/15 text-accent'
+                          : assistStatus === 'error'
+                            ? 'bg-warning/15 text-warning'
+                            : 'bg-bg-secondary text-text-muted',
+                      )}
+                    >
+                      {explorationStatusLabels[assistStatus]}
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-[10px] text-text-muted">
+                  手持捕虫网且出现黄色蝴蝶提示时自动按左键
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              className="peer sr-only"
+              checked={autoBugActive}
+              onChange={(event) => handleToggleFeature('AssistAutoBug', event.target.checked)}
+            />
+            <SwitchTrack checked={autoBugActive} />
           </label>
         </div>
       )}
