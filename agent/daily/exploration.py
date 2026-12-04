@@ -13,8 +13,10 @@ Design follows MaaNikki's resident exploration architecture:
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import time as wall_time
 
 import cv2
@@ -71,6 +73,30 @@ SAFE_PICKUP_LABELS = frozenset({
     "拔草",
     "收集",
 })
+DEFAULT_PICKUP_BLACKLIST: tuple[str, ...] = ("拾取雪球",)
+_KEYWORD_SPLIT_RE = re.compile(r"[,，、;；\s]+")
+_PICKUP_SEP_RE = re.compile(r"[\s·•:：]+")
+
+
+def _normalize_pickup_text(text: str) -> str:
+    return _PICKUP_SEP_RE.sub("", text or "")
+
+
+def parse_pickup_keywords(raw: str | Iterable[str] | None) -> tuple[str, ...]:
+    """Parse comma/space/顿号-separated pickup filter keywords into a deduplicated tuple."""
+    if raw is None:
+        return ()
+    tokens = _KEYWORD_SPLIT_RE.split(raw) if isinstance(raw, str) else list(raw)
+    result: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        if not isinstance(token, str):
+            continue
+        cleaned = _normalize_pickup_text(token)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            result.append(cleaned)
+    return tuple(result)
 
 
 @dataclass(frozen=True)
@@ -85,12 +111,53 @@ class PickupHit:
 class PickupDetector:
     """Fast (<0.5ms) detector for 《星布谷地》 `[F] 拾取` and safe pickup prompts."""
 
-    def __init__(self, image_root: Path = RESOURCE / "image" / "exploration"):
+    def __init__(
+        self,
+        image_root: Path = RESOURCE / "image" / "exploration",
+        *,
+        blacklist: Iterable[str] = DEFAULT_PICKUP_BLACKLIST,
+        extra_whitelist: Iterable[str] = (),
+    ):
         self._image_root = image_root
         self._f_tpl = self._load_bgr("interact_f.png")
         self._pickup_tpl = self._load_bgr("pickup_text.png")
+        self._blacklist: tuple[str, ...] = ()
+        self._extra_whitelist: tuple[str, ...] = ()
         self._last_rejected_sig: np.ndarray | None = None
         self._last_rejected_at: float = 0.0
+        self.configure_filter(blacklist=blacklist, extra_whitelist=extra_whitelist)
+
+    def configure_filter(
+        self,
+        *,
+        blacklist: Iterable[str] = DEFAULT_PICKUP_BLACKLIST,
+        extra_whitelist: Iterable[str] = (),
+    ) -> None:
+        self._blacklist = parse_pickup_keywords(blacklist)
+        self._extra_whitelist = parse_pickup_keywords(extra_whitelist)
+        self.reset_cache()
+
+    @property
+    def blacklist(self) -> tuple[str, ...]:
+        return self._blacklist
+
+    @property
+    def extra_whitelist(self) -> tuple[str, ...]:
+        return self._extra_whitelist
+
+    def is_blacklisted(self, label: str) -> bool:
+        norm = _normalize_pickup_text(label)
+        return bool(norm) and any(bad in norm for bad in self._blacklist)
+
+    def is_whitelisted(self, label: str) -> bool:
+        norm = _normalize_pickup_text(label)
+        if not norm or self.is_blacklisted(norm):
+            return False
+        if norm in SAFE_PICKUP_LABELS:
+            return True
+        if len(norm) <= 12 and any(norm.startswith(prefix) for prefix in SAFE_PICKUP_LABELS):
+            return True
+        return any(kw in norm for kw in self._extra_whitelist)
 
     def _load_bgr(self, filename: str) -> np.ndarray | None:
         path = self._image_root / filename
@@ -113,6 +180,42 @@ class PickupDetector:
         patch = crop[ly : ly + tpl.shape[0], lx : lx + tpl.shape[1]]
         sq_val = float(cv2.matchTemplate(patch, tpl, cv2.TM_SQDIFF_NORMED)[0, 0])
         return (1.0 - sq_val, float(cc_val), lx, ly)
+
+    @staticmethod
+    def _has_trailing_pill_text(crop: np.ndarray, lx: int, ly: int, th: int) -> bool:
+        """Return True if the charcoal interact pill continues with text after `拾取`.
+
+        In `pickup_text.png` (80x34), `拾取` spans x=17..55 and x=56..79 is dark charcoal
+        fill (~BGR [43, 46, 54]). Checking in-pill columns beyond x=58 distinguishes bare
+        `[F] 拾取` (even on bright snow backgrounds) from extended prompts like `[F] 拾取雪球`.
+        """
+        x1 = lx + 58
+        x2 = min(crop.shape[1], lx + 124)
+        if x2 - x1 < 8:
+            return False
+        top = crop[max(0, ly + 1) : min(crop.shape[0], ly + 5), x1:x2]
+        bot = crop[max(0, ly + th - 5) : min(crop.shape[0], ly + th - 1), x1:x2]
+        mid = crop[max(0, ly + 5) : min(crop.shape[0], ly + th - 5), x1:x2]
+        if top.size == 0 or bot.size == 0 or mid.size == 0:
+            return False
+
+        def _charcoal_cols(band: np.ndarray) -> np.ndarray:
+            b = band[:, :, 0].astype(np.int16)
+            g = band[:, :, 1].astype(np.int16)
+            r = band[:, :, 2].astype(np.int16)
+            mask = (np.abs(b - 43) <= 22) & (np.abs(g - 46) <= 22) & (np.abs(r - 54) <= 22)
+            return mask.mean(axis=0) >= 0.5
+
+        in_pill_cols = _charcoal_cols(top) & _charcoal_cols(bot)
+        if not np.any(in_pill_cols):
+            return False
+        pill_mid = mid[:, in_pill_cols]
+        cream_ink = (
+            (pill_mid[:, :, 0] >= 160)
+            & (pill_mid[:, :, 1] >= 180)
+            & (pill_mid[:, :, 2] >= 185)
+        )
+        return int(cream_ink.sum()) >= 12
 
     @staticmethod
     def _pill_sig(frame: np.ndarray, fy: int) -> np.ndarray:
@@ -141,17 +244,20 @@ class PickupDetector:
             fy = fy0 + ly + self._f_tpl.shape[0] // 2
             f_matched = True
 
-        # Fast template path (<0.4ms) for `[F] 拾取`.
-        if self._pickup_tpl is not None:
+        # Fast template path (<0.4ms) for bare `[F] 拾取` when not blocked by blacklist rules.
+        if self._pickup_tpl is not None and not self.is_blacklisted("拾取"):
             ry = max(0, fy - 26)
             rh = min(52, 720 - ry)
             crop = frame[ry : ry + rh, PICKUP_PILL_X : PICKUP_PILL_X + PICKUP_PILL_W]
-            sq_p, cc_p, _, _ = self._match_bgr(crop, self._pickup_tpl)
+            sq_p, cc_p, lx_p, ly_p = self._match_bgr(crop, self._pickup_tpl)
             if cc_p >= PICKUP_TEXT_CC_THRESHOLD and sq_p >= PICKUP_TEXT_SQ_THRESHOLD:
-                self.reset_cache()
-                return PickupHit("template", "拾取", fy, cc_score=cc_p, sq_score=sq_p)
+                if not self._blacklist or not self._has_trailing_pill_text(
+                    crop, lx_p, ly_p, self._pickup_tpl.shape[0]
+                ):
+                    self.reset_cache()
+                    return PickupHit("template", "拾取", fy, cc_score=cc_p, sq_score=sq_p)
 
-        # Safe OCR fallback ONLY when `[F]` badge is confirmed and pill changed since last rejected NPC/furniture.
+        # Safe OCR fallback ONLY when `[F]` badge is confirmed and pill changed since last rejected prompt.
         if f_matched and runtime is not None:
             now = wall_time.monotonic()
             sig = self._pill_sig(frame, fy)
@@ -164,9 +270,33 @@ class PickupDetector:
             ocr_y = max(0, fy - 24)
             ocr_h = min(48, 720 - ocr_y)
             hits = runtime.ocr(roi=(875, ocr_y, 195, ocr_h), frame=frame)
-            for hit in hits:
-                label = hit.text.strip()
-                if label in SAFE_PICKUP_LABELS:
+            row_hits = [
+                h
+                for h in hits
+                if getattr(h, "text", "").strip()
+                and (
+                    not getattr(h, "box", None)
+                    or len(h.box) < 4
+                    or abs((h.box[1] + h.box[3] / 2.0) - fy) <= 18.0
+                )
+            ]
+            row_hits.sort(
+                key=lambda h: h.box[0] if getattr(h, "box", None) and len(h.box) >= 4 else 0
+            )
+            combined_label = _normalize_pickup_text("".join(h.text for h in row_hits))
+            if combined_label and (
+                self.is_blacklisted(combined_label)
+                or any(self.is_blacklisted(h.text) for h in row_hits)
+            ):
+                self._last_rejected_sig = sig
+                self._last_rejected_at = now
+                return None
+            if combined_label and self.is_whitelisted(combined_label):
+                self.reset_cache()
+                return PickupHit("ocr", combined_label, fy)
+            for hit in row_hits:
+                label = _normalize_pickup_text(hit.text)
+                if self.is_whitelisted(label):
                     self.reset_cache()
                     return PickupHit("ocr", label, fy)
             self._last_rejected_sig = sig
@@ -542,6 +672,17 @@ class Exploration(Runtime):
 
         return (outcome, red_pauses)
 
+    def _pickup_filter_config(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        params = node_action_params(self.context, "MaaPetit_Assist_PickupFilter")
+        skip_snowball = bool(params.get("skip_snowball", True))
+        custom_blacklist = parse_pickup_keywords(params.get("blacklist", ""))
+        custom_whitelist = parse_pickup_keywords(params.get("whitelist", ""))
+        blacklist = parse_pickup_keywords((
+            *(DEFAULT_PICKUP_BLACKLIST if skip_snowball else ()),
+            *custom_blacklist,
+        ))
+        return (blacklist, custom_whitelist)
+
     def run_assist(self) -> bool:
         dialogue_on = self._feature_enabled("MaaPetit_Assist_Dialogue", True)
         pickup_on = self._feature_enabled("MaaPetit_Assist_Pickup", False)
@@ -552,9 +693,13 @@ class Exploration(Runtime):
         if dialogue_on and not self._detector.ready:
             self.log("缺少自动对话识别模板（resource/image/dialogue/），自动对话将跳过。")
             dialogue_on = False
-        if pickup_on and not self._pickup.ready:
-            self.log("缺少自动拾取识别模板（resource/image/exploration/），自动拾取将跳过。")
-            pickup_on = False
+        if pickup_on:
+            if not self._pickup.ready:
+                self.log("缺少自动拾取识别模板（resource/image/exploration/），自动拾取将跳过。")
+                pickup_on = False
+            else:
+                blacklist, extra_whitelist = self._pickup_filter_config()
+                self._pickup.configure_filter(blacklist=blacklist, extra_whitelist=extra_whitelist)
         if fishing_on:
             from action.fishing import FishingVision
             self._fishing_vision = FishingVision()
@@ -579,7 +724,18 @@ class Exploration(Runtime):
         if dialogue_on:
             enabled_desc.append(f"自动对话（推进键 {key_hint}，选项：{choice_labels[choice_mode]}）")
         if pickup_on:
-            enabled_desc.append("自动拾取（[F] 拾取/采集/收获）")
+            filter_notes: list[str] = ["[F] 拾取/采集/收获"]
+            if self._pickup.blacklist:
+                preview = "/".join(self._pickup.blacklist[:3])
+                if len(self._pickup.blacklist) > 3:
+                    preview += "…"
+                filter_notes.append(f"排除：{preview}")
+            if self._pickup.extra_whitelist:
+                preview = "/".join(self._pickup.extra_whitelist[:3])
+                if len(self._pickup.extra_whitelist) > 3:
+                    preview += "…"
+                filter_notes.append(f"补充：{preview}")
+            enabled_desc.append(f"自动拾取（{'，'.join(filter_notes)}）")
         if fishing_on:
             enabled_desc.append("自动提竿（咬钩自动收线 + 红线防断线）")
         self.log(f"常驻辅助已启动：{'、'.join(enabled_desc)}。")
