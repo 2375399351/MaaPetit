@@ -156,11 +156,13 @@ class Runtime:
             session.evidence.remember_frame(frame, session.generation)
         return frame
 
-    def click(self, x: int, y: int, *, post_delay: float = 0.45) -> bool:
+    def click(self, x: int, y: int, *, post_delay: float = 0.45, hold_alt: bool = False) -> bool:
         self._foreground_guard()
         cx, cy = _clamp_point(x, y)
         if self._use_background_input():
-            succeeded = bool(self._foreground_input().click_window_pos(cx, cy, with_cursor_pos=True))
+            succeeded = bool(
+                self._foreground_input().click_window_pos(cx, cy, with_cursor_pos=True, hold_alt=hold_alt)
+            )
         else:
             succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
         if succeeded and post_delay > 0:
@@ -201,12 +203,23 @@ class Runtime:
             self.sleep(post_delay)
         return succeeded
 
-    def press_key(self, target: str | int, *, post_delay: float = 0.4) -> bool:
+    def press_key(
+        self,
+        target: str | int,
+        *,
+        post_delay: float = 0.4,
+        allow_brief_focus: bool = False,
+    ) -> bool:
         self._foreground_guard()
         use_bg = self._use_background_input()
         if isinstance(target, int):
             if use_bg:
-                succeeded = bool(self._foreground_input().pulse_key_brief_focus(target))
+                adapter = self._foreground_input()
+                succeeded = bool(
+                    adapter.pulse_key_brief_focus(target)
+                    if allow_brief_focus
+                    else adapter.click_window_key(target)
+                )
             else:
                 succeeded = bool(self.controller.post_click_key(target).wait().succeeded)
         else:
@@ -215,7 +228,12 @@ class Runtime:
                 self._foreground_guard(require_foreground=True)
                 succeeded = self._foreground_input().click_mouse(binding.code)
             elif use_bg:
-                succeeded = bool(self._foreground_input().pulse_key_brief_focus(binding.code))
+                adapter = self._foreground_input()
+                succeeded = bool(
+                    adapter.pulse_key_brief_focus(binding.code)
+                    if allow_brief_focus
+                    else adapter.click_window_key(binding.code)
+                )
             else:
                 succeeded = bool(self.controller.post_click_key(binding.code).wait().succeeded)
         if succeeded and post_delay > 0:

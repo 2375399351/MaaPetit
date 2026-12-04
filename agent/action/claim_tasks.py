@@ -160,7 +160,7 @@ def _dismiss_reward_popup(runtime: Runtime, screen_anchor: tuple[str, ...], anch
 
 
 def _ensure_phone_open(runtime: Runtime) -> bool:
-    """Ensure the in-game Phone menu (Esc / top-left Esc icon) is open."""
+    """Ensure the in-game Phone menu is open (background priority: key -> Alt+HUD click -> brief-focus fallback)."""
     for attempt in range(4):
         if runtime.stopped:
             return False
@@ -168,8 +168,17 @@ def _ensure_phone_open(runtime: Runtime) -> bool:
         if _is_phone_open(runtime, frame):
             return True
         if _is_main_hud(runtime, frame):
-            # 3D main HUD locks the cursor (`Alt 显示鼠标`), so always try Esc first.
-            runtime.press_key(27, post_delay=0.8)
+            if not runtime._use_background_input():
+                runtime.press_key(27, post_delay=0.8)
+            elif attempt == 0:
+                # Tier 1: invisible background Esc key.
+                runtime.press_key(27, post_delay=0.55)
+            elif attempt == 1:
+                # Tier 2: zero-focus-steal window-scoped Alt + borrowed-cursor click on top-left [Esc] icon.
+                runtime.click(HUD_PHONE_BTN_PT[0], HUD_PHONE_BTN_PT[1], post_delay=0.75, hold_alt=True)
+            else:
+                # Tier 3 (lowest priority): brief focus pulse + restore user's foreground window.
+                runtime.press_key(27, post_delay=0.8, allow_brief_focus=True)
             continue
         # Some other sub-page is open: close via top-right X or Esc.
         close_tpl = _load_bgr("ui/close_x.png")
@@ -177,7 +186,7 @@ def _ensure_phone_open(runtime: Runtime) -> bool:
         if pt is not None:
             runtime.click(pt[0], pt[1], post_delay=0.7)
         else:
-            runtime.press_key(27, post_delay=0.7)
+            runtime.press_key(27, post_delay=0.7, allow_brief_focus=(attempt >= 2))
     return _is_phone_open(runtime, runtime.capture())
 
 
@@ -331,11 +340,14 @@ class ClaimEventsAction(CustomAction):
         frame = runtime.capture()
         in_events = runtime.find_text("活动中心", roi=EVENTS_HEADER_ROI, frame=frame) is not None
         if not in_events:
-            # Official HUD shortcut: F2 (VK 113) or clicking top-right 活动中心 icon.
+            # Official HUD shortcut: F2 (VK 113) or Alt+click top-right 活动中心 icon.
             if _is_main_hud(runtime, frame):
                 if runtime._use_background_input():
-                    if runtime.click_text("活动中心", roi=(880, 0, 260, 100), frame=frame, post_delay=1.0) is None:
-                        runtime.press_key(113, post_delay=1.0)
+                    runtime.press_key(113, post_delay=0.6)
+                    if runtime.find_text("活动中心", roi=EVENTS_HEADER_ROI) is None:
+                        hud_hit = runtime.find_text("活动中心", roi=(880, 0, 260, 100), frame=frame)
+                        if hud_hit is not None:
+                            runtime.click(hud_hit.center[0], max(32, hud_hit.center[1] - 20), post_delay=0.8, hold_alt=True)
                 else:
                     runtime.press_key(113, post_delay=1.0)
             if runtime.wait_for_text("活动中心", roi=EVENTS_HEADER_ROI, timeout=2.5) is None:
@@ -412,7 +424,11 @@ class ClaimBazaarDailyAction(CustomAction):
             hud_hit = runtime.find_text("街市导览", roi=(1060, 0, 180, 100), frame=frame)
             if hud_hit is not None:
                 if runtime._use_background_input():
-                    runtime.click(hud_hit.center[0], max(32, hud_hit.center[1] - 20), post_delay=0.9)
+                    runtime.press_key(116, post_delay=0.55)
+                    if runtime.find_text(("街市导览", "每日交游"), roi=(20, 15, 420, 260)) is None:
+                        runtime.click(hud_hit.center[0], max(32, hud_hit.center[1] - 20), post_delay=0.8, hold_alt=True)
+                    if runtime.find_text(("街市导览", "每日交游"), roi=(20, 15, 420, 260)) is None:
+                        runtime.press_key(116, post_delay=0.85, allow_brief_focus=True)
                 else:
                     runtime.press_key(116, post_delay=0.9)  # F5
                 if runtime.wait_for_text(("街市导览", "每日交游"), roi=(20, 15, 420, 260), timeout=3.5) is not None:

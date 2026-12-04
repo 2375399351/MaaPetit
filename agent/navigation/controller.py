@@ -457,6 +457,7 @@ class ForegroundInput:
         seconds=.06,
         *,
         with_cursor_pos: bool = True,
+        hold_alt: bool = False,
         ref_size: tuple[int, int] = (1280, 720),
     ):
         """Send a synchronous background left click without stealing focus; briefly borrows OS cursor."""
@@ -470,33 +471,45 @@ class ForegroundInput:
         lparam, screen_x, screen_y, _, _ = coords
         if not self._wake_background_window(pause):
             return False
+        alt_scan = self.user32.MapVirtualKeyW(18, 4) if hold_alt else 0
+        alt_down_lp = (1 | ((alt_scan & 0xFF) << 16) | (1 << 29)) if hold_alt else 0
+        alt_up_lp = (alt_down_lp | 0xC0000000) if hold_alt else 0
+        alt_sent = False
         with self._borrowed_cursor(screen_x, screen_y, enabled=with_cursor_pos, lease_ms=450) as cursor_ok:
             if not cursor_ok:
                 return False
-            if with_cursor_pos:
-                wall_time.sleep(0.002)
-            if not self._send_window_message(_WM_MOUSEMOVE, 0, lparam, "后台鼠标移动", allow_post_fallback=True):
-                return False
-            # Let unfocused Unity EventSystem / InputSystem update hover coordinates before DOWN.
-            wall_time.sleep(0.06 if with_cursor_pos else 0.01)
-            if with_cursor_pos and hasattr(cursor_ok, "renew"):
-                cursor_ok.renew(350)
-            if not self._send_window_message(_WM_LBUTTONDOWN, _MK_LBUTTON, lparam, "后台鼠标点击"):
-                return False
             try:
+                if hold_alt:
+                    self.user32.PostMessageW(self.hwnd, 0x0104, 18, alt_down_lp)
+                    alt_sent = True
+                    wall_time.sleep(0.045)
                 if with_cursor_pos:
-                    wall_time.sleep(seconds)
-                    pressed = not self.stopped()
-                else:
-                    pressed = bool(pause(seconds)) if pause is not None else (wall_time.sleep(seconds), not self.stopped())[1]
+                    wall_time.sleep(0.002)
+                if not self._send_window_message(_WM_MOUSEMOVE, 0, lparam, "后台鼠标移动", allow_post_fallback=True):
+                    return False
+                # Let unfocused Unity EventSystem / InputSystem update hover coordinates before DOWN.
+                wall_time.sleep(0.06 if with_cursor_pos else 0.01)
+                if with_cursor_pos and hasattr(cursor_ok, "renew"):
+                    cursor_ok.renew(350)
+                if not self._send_window_message(_WM_LBUTTONDOWN, _MK_LBUTTON, lparam, "后台鼠标点击"):
+                    return False
+                try:
+                    if with_cursor_pos:
+                        wall_time.sleep(seconds)
+                        pressed = not self.stopped()
+                    else:
+                        pressed = bool(pause(seconds)) if pause is not None else (wall_time.sleep(seconds), not self.stopped())[1]
+                finally:
+                    self._send_window_message(
+                        _WM_LBUTTONUP, 0, lparam, "后台鼠标点击释放", allow_post_fallback=True, ignore_stop=True
+                    )
+                if with_cursor_pos:
+                    wall_time.sleep(0.025)
+                    return pressed and not self.stopped()
+                return pressed
             finally:
-                self._send_window_message(
-                    _WM_LBUTTONUP, 0, lparam, "后台鼠标点击释放", allow_post_fallback=True, ignore_stop=True
-                )
-            if with_cursor_pos:
-                wall_time.sleep(0.025)
-                return pressed and not self.stopped()
-            return pressed
+                if alt_sent and self.user32.IsWindow(self.hwnd):
+                    self.user32.PostMessageW(self.hwnd, 0x0105, 18, alt_up_lp)
 
     def swipe_window_pos(
         self,
