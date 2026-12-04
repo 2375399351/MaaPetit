@@ -9,7 +9,7 @@
   "license": "AGPL-3.0-only AND LGPL-3.0-only AND Apache-2.0 AND MIT",
   "github": "https://github.com/architect9331/MaaPetit",
   "mirrorchyan_rid": "MaaPetit",
-  "mirrorchyan_multiplatform": false,
+  "mirrorchyan_multiplatform": true,
   "telemetry": {
     "sentry": {
       "dsn": "https://8d5a1a5b83cf3a015f89b2625dc8579d@o4512306542936064.ingest.us.sentry.io/4512542352146432",

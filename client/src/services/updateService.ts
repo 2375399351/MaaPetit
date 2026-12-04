@@ -289,8 +289,8 @@ export async function checkUpdate(options: CheckUpdateOptions): Promise<UpdateIn
   // 添加系统信息
   const os = getOS();
   const arch = await getArch();
-  if (os) params.set('os', os);
-  if (arch) params.set('arch', arch);
+  if (os) params.set('os', os === 'windows' ? 'win' : os);
+  if (arch) params.set('arch', arch === 'amd64' ? 'x64' : arch);
 
   // CDK 是可选的，无 CDK 时也可以检查版本（但无法获取下载链接）
   if (cdk?.trim()) {
