@@ -3,10 +3,13 @@ import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import {
   Bug,
+  Check,
   ChevronDown,
   ChevronsUp,
   Clock,
+  Droplets,
   Fish,
+  Flower2,
   Hand,
   MessageSquareMore,
   Shell,
@@ -30,7 +33,18 @@ import {
 } from '@/services/explorationService';
 import { explorationFeatures, type ExplorationFeature } from '@/types/exploration';
 import { isTauri } from '@/utils/paths';
+import { FlowerWorkbenchModal } from './FlowerWorkbenchModal';
 import { SwitchTrack } from './ui/SwitchTrack';
+
+const FLOWER_WATERED_DAY_KEY = 'maapetit-flower-watered-day';
+
+function readWateredDay(): string {
+  try {
+    return localStorage.getItem(FLOWER_WATERED_DAY_KEY) || '';
+  } catch {
+    return '';
+  }
+}
 
 export interface AccountStatusActionsProps {
   compact?: boolean;
@@ -110,6 +124,8 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
   const { enabled: assistEnabled, status: assistStatus, error: assistError } = useExplorationStore();
   const [now, setNow] = useState(() => Date.now());
   const [menuOpen, setMenuOpen] = useState(false);
+  const [flowerOpen, setFlowerOpen] = useState(false);
+  const [wateredDay, setWateredDay] = useState<string>(() => readWateredDay());
   const [compactPopoverPos, setCompactPopoverPos] = useState<{ top: number; right: number } | null>(null);
   const configBtnRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -146,6 +162,21 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
   const dayKey = petitServerDayKey(now);
   const resetCountdown = nextDailyResetCountdown(now);
   const market = cropMarketWindowInfo(now);
+  const wateredToday = wateredDay === dayKey;
+
+  const handleToggleWatered = () => {
+    const next = wateredToday ? '' : dayKey;
+    setWateredDay(next);
+    try {
+      if (next) {
+        localStorage.setItem(FLOWER_WATERED_DAY_KEY, next);
+      } else {
+        localStorage.removeItem(FLOWER_WATERED_DAY_KEY);
+      }
+    } catch {
+      // 忽略本地存储写入失败
+    }
+  };
 
   const enabledItems = useMemo(
     () => ASSIST_ITEMS.filter((item) => !!explorationSettings[item.key]),
@@ -264,6 +295,15 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
           <Clock className="h-3 w-3 text-accent" />
           日切 {resetCountdown}
         </span>
+        <button
+          type="button"
+          onClick={() => setFlowerOpen(true)}
+          className="inline-flex items-center gap-1 rounded-md border border-border bg-bg-secondary px-2 py-0.5 text-[11px] font-medium text-text-primary transition-colors hover:border-accent/40 hover:bg-accent/10 hover:text-accent"
+          title="打开花朵杂交工作台：全花系多代配方反查、花田模拟与收集进度"
+        >
+          <Flower2 className="h-3 w-3 text-accent" />
+          杂交
+        </button>
         {isTauri() && (
           <>
             <button
@@ -339,6 +379,7 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
               )}
           </>
         )}
+        <FlowerWorkbenchModal open={flowerOpen} onClose={() => setFlowerOpen(false)} />
       </div>
     );
   }
@@ -369,6 +410,47 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
         <span className="text-text-muted tabular-nums">
           距 {market.nextLabel} {market.countdown}
         </span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={handleToggleWatered}
+          className={clsx(
+            'flex items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors',
+            wateredToday
+              ? 'border-success/40 bg-success/10 text-success hover:bg-success/15'
+              : 'border-border/60 bg-bg-primary/60 text-text-secondary hover:bg-bg-hover/70 hover:text-text-primary',
+          )}
+          title={`今日花田浇水打卡（游戏日 ${dayKey}，每日 06:00 自动重置；多人或友邻帮浇可叠加杂交率）`}
+        >
+          <span className="inline-flex items-center gap-1.5 truncate">
+            {wateredToday ? (
+              <Check className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <Droplets className="h-3.5 w-3.5 shrink-0 text-accent" />
+            )}
+            <span className="truncate">{wateredToday ? '今日已浇水' : '今日浇水'}</span>
+          </span>
+          {!wateredToday && (
+            <span className="shrink-0 rounded bg-bg-tertiary px-1 py-0.5 text-[9px] text-text-muted">
+              未打卡
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFlowerOpen(true)}
+          className="flex items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-bg-primary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-primary transition-colors hover:border-accent/40 hover:bg-accent/10 hover:text-accent"
+          title="打开花朵杂交工作台：全花系多代配方反查、花田摆阵模拟与收集进度"
+        >
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <Flower2 className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span className="truncate">花朵杂交</span>
+          </span>
+          <span className="shrink-0 text-[10px] text-text-muted">工作台</span>
+        </button>
       </div>
 
       {isTauri() && (
@@ -486,6 +568,8 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
           )}
         </div>
       )}
+
+      <FlowerWorkbenchModal open={flowerOpen} onClose={() => setFlowerOpen(false)} />
     </div>
   );
 }
