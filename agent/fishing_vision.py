@@ -27,6 +27,12 @@ BITE_SQ_THRESHOLD = 0.70
 TOOL_TAB_CC_THRESHOLD = 0.75
 TOOL_TAB_SQ_THRESHOLD = 0.75
 
+# Reeling & anti-snap control timings (grounded in 《星布谷地》 fishing mechanics).
+INITIAL_LIFT_HOLD_S = 1.10
+RED_TAP_INTERVAL_S = 0.16
+RED_TAP_PULSE_S = 0.045
+RED_CLEAR_CONFIRM_FRAMES = 2
+
 
 @dataclass(frozen=True)
 class BiteHit:
@@ -34,6 +40,86 @@ class BiteHit:
     cc_score: float
     sq_score: float
     box: tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class ReelResult:
+    outcome: str  # "caught" | "new_catch" | "timeout" | "focus_lost" | "stopped"
+    red_events: int
+    used_background: bool
+    dialogue_frame: np.ndarray | None = None
+
+
+def _lines_compatible(
+    a: tuple[int, int, int, int],
+    b: tuple[int, int, int, int],
+    *,
+    max_angle_deg: float = 18.0,
+    max_perp_px: float = 24.0,
+) -> bool:
+    """Return True if two line segments share orientation and lie near the same line."""
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    avx, avy = float(ax2 - ax1), float(ay2 - ay1)
+    bvx, bvy = float(bx2 - bx1), float(by2 - by1)
+    alen = math.hypot(avx, avy)
+    if alen < 1.0:
+        return False
+    angle_a = math.atan2(avy, avx)
+    angle_b = math.atan2(bvy, bvx)
+    angle_diff = abs((angle_b - angle_a + math.pi / 2.0) % math.pi - math.pi / 2.0)
+    if angle_diff >= math.radians(max_angle_deg):
+        return False
+    mx = (bx1 + bx2) * 0.5 - ax1
+    my = (by1 + by2) * 0.5 - ay1
+    perp = abs(avx * my - avy * mx) / alen
+    return perp <= max_perp_px
+
+
+class RoundLineLock:
+    """Latch a broad search region around the active fishing line for the current reel round.
+
+    Once two geometrically compatible line observations confirm the line's position,
+    restricting subsequent checks to a padded bounding box around that line prevents
+    unrelated red shore/lantern/NPC details elsewhere in the water band from triggering
+    false anti-snap pauses.
+    """
+
+    def __init__(self, bounds: tuple[int, int, int, int] = RED_LINE_ROI):
+        self._bounds = bounds
+        self.region: tuple[int, int, int, int] | None = None
+        self._anchor: tuple[int, int, int, int] | None = None
+        self._box: tuple[int, int, int, int] | None = None
+        self._samples = 0
+
+    def reset(self) -> None:
+        self.region = None
+        self._anchor = None
+        self._box = None
+        self._samples = 0
+
+    def observe(self, line: tuple[int, int, int, int] | None) -> tuple[int, int, int, int] | None:
+        if self.region is not None or line is None:
+            return self.region
+        x1, y1, x2, y2 = line
+        seg_box = (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+        if self._anchor is not None and _lines_compatible(self._anchor, line):
+            ax0, ay0, ax1, ay1 = self._box or seg_box
+            self._box = (min(ax0, seg_box[0]), min(ay0, seg_box[1]), max(ax1, seg_box[2]), max(ay1, seg_box[3]))
+            self._samples += 1
+        else:
+            self._anchor = line
+            self._box = seg_box
+            self._samples = 1
+        if self._samples >= 2 and self._box is not None:
+            bx, by, bw, bh = self._bounds
+            x0 = max(bx, self._box[0] - 110)
+            y0 = max(by, self._box[1] - 75)
+            x1_clamped = min(bx + bw, self._box[2] + 110)
+            y1_clamped = min(by + bh, self._box[3] + 75)
+            if x1_clamped - x0 >= 140 and y1_clamped - y0 >= 60:
+                self.region = (x0, y0, x1_clamped - x0, y1_clamped - y0)
+        return self.region
 
 
 class FishingVision:
@@ -136,12 +222,21 @@ class FishingVision:
         return False
 
     @staticmethod
-    def has_red_line(frame: np.ndarray) -> bool:
-        """Detect the taut thin red fishing line (anti-snap signal).
+    def detect_red_line(
+        frame: np.ndarray,
+        region: tuple[int, int, int, int] | None = None,
+    ) -> tuple[int, int, int, int] | None:
+        """Detect the taut thin red fishing line (anti-snap signal) and return its 1280x720 segment.
 
-        Ported & scaled 2/3 from `mywen35-beep/XXB` (`FishingVision.HasRedLine`, GPL-3.0).
+        Ported & scaled 2/3 from `mywen35-beep/XXB` (`FishingVision.HasRedLine`, GPL-3.0),
+        extended to accept an optional per-round search region (`RoundLineLock`).
         """
-        rx, ry, rw, rh = RED_LINE_ROI
+        rx, ry, rw, rh = region if region is not None else RED_LINE_ROI
+        fh, fw = frame.shape[:2]
+        rx = max(0, min(fw - 1, int(rx)))
+        ry = max(0, min(fh - 1, int(ry)))
+        rw = max(1, min(fw - rx, int(rw)))
+        rh = max(1, min(fh - ry, int(rh)))
         roi = frame[ry : ry + rh, rx : rx + rw]
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
 
@@ -150,7 +245,7 @@ class FishingVision:
         red_mask = cv2.bitwise_or(mask_high, mask_low)
 
         if int(cv2.countNonZero(red_mask)) < 90:
-            return False
+            return None
 
         dilated = cv2.dilate(red_mask, np.ones((3, 3), dtype=np.uint8), iterations=1)
         lines = cv2.HoughLinesP(
@@ -162,7 +257,7 @@ class FishingVision:
             maxLineGap=18,
         )
         if lines is None or len(lines) == 0:
-            return False
+            return None
 
         best_seg: tuple[int, int, int, int] | None = None
         best_len = 0.0
@@ -174,7 +269,7 @@ class FishingVision:
                 best_seg = (x1, y1, x2, y2)
 
         if best_seg is None or best_len < 130.0:
-            return False
+            return None
 
         x1, y1, x2, y2 = best_seg
         ux = (x2 - x1) / best_len
@@ -219,14 +314,14 @@ class FishingVision:
             thicknesses.append(width)
 
         if hit_samples < 26 or not thicknesses:
-            return False
+            return None
         median_thickness = float(np.median(thicknesses))
         if median_thickness > 6.5:
-            return False
+            return None
 
         ys, xs = np.nonzero(red_mask)
         if xs.size == 0:
-            return False
+            return None
         dx = xs.astype(np.float32) - float(x1)
         dy = ys.astype(np.float32) - float(y1)
         proj = dx * ux + dy * uy
@@ -234,20 +329,217 @@ class FishingVision:
         near = (perp <= 6.0) & (proj >= 0.0) & (proj <= best_len)
         near_proj = proj[near]
         if near_proj.size < 25:
-            return False
+            return None
 
         bins = 9
         bin_idx = np.clip((near_proj / best_len * bins).astype(np.int32), 0, bins - 1)
         counts = np.bincount(bin_idx, minlength=bins)
         active_bins = int(np.sum(counts >= 5))
-        return active_bins >= 4
+        if active_bins < 4:
+            return None
+        return (rx + x1, ry + y1, rx + x2, ry + y2)
+
+    @classmethod
+    def has_red_line(
+        cls,
+        frame: np.ndarray,
+        region: tuple[int, int, int, int] | None = None,
+    ) -> bool:
+        """Boolean wrapper around `detect_red_line`."""
+        return cls.detect_red_line(frame, region=region) is not None
 
 
-def set_left_hold(adapter, held: bool) -> None:
-    """Idempotently hold or release Left Mouse without cursor warping."""
-    if held:
-        if 0 not in adapter.buttons:
-            adapter.mouse_down(0)
-    else:
+def set_left_hold(adapter, held: bool, *, allow_background: bool = False) -> bool:
+    """Idempotently hold or release Left Mouse without cursor warping.
+
+    Uses foreground `SendInput` when the game window is focused, and seamlessly
+    routes to `PostMessageW` (`bg_left_down` / `bg_left_up`) when unfocused and
+    `allow_background=True`.
+    """
+    if not held:
         if 0 in adapter.buttons:
             adapter.release_mouse(0)
+        if hasattr(adapter, "bg_left_up"):
+            adapter.bg_left_up()
+        return True
+
+    if adapter.foreground():
+        if hasattr(adapter, "bg_left_up"):
+            adapter.bg_left_up()
+        if 0 not in adapter.buttons:
+            adapter.mouse_down(0)
+        return True
+
+    if allow_background and adapter.capturable() and hasattr(adapter, "bg_left_down"):
+        if 0 in adapter.buttons:
+            adapter.release_mouse(0)
+        return bool(adapter.bg_left_down())
+
+    if 0 in adapter.buttons:
+        adapter.release_mouse(0)
+    if hasattr(adapter, "bg_left_up"):
+        adapter.bg_left_up()
+    return False
+
+
+def run_reel_loop(
+    adapter,
+    vision: FishingVision,
+    *,
+    capture_frame,
+    sleep_fn,
+    is_stopped,
+    now_fn,
+    detect_dialogue=None,
+    reel_timeout: float = 45.0,
+    allow_background: bool = True,
+    initial_lift_s: float = INITIAL_LIFT_HOLD_S,
+    red_tap_interval: float = RED_TAP_INTERVAL_S,
+    red_tap_pulse: float = RED_TAP_PULSE_S,
+) -> ReelResult:
+    """Shared reeling state machine for stationary fishing and resident assist.
+
+    - Supports seamless foreground (`SendInput`) and background (`PostMessageW`)
+      left-mouse holding/pulsing without moving the OS cursor or stealing focus.
+    - Holds continuously for `initial_lift_s` right after bite confirmation to
+      ensure a clean hookset and ignore early water-splash false positives.
+    - Locks the active fishing-line region per round (`RoundLineLock`) once
+      geometrically confirmed.
+    - On red tension line: releases continuous hold and switches to low-frequency
+      pulsed tapping (`red_tap_pulse` every `red_tap_interval`) to bleed tension
+      without surrendering reel progress, requiring `RED_CLEAR_CONFIRM_FRAMES`
+      clean frames before resuming continuous hold.
+    """
+    reel_start = now_fn()
+    reel_deadline = reel_start + reel_timeout
+    line_lock = RoundLineLock()
+    tab_visible_streak = 0
+    red_active = False
+    red_clear_streak = 0
+    red_events = 0
+    used_background = False
+    next_tap_at = 0.0
+    outcome = "timeout"
+    dialogue_frame: np.ndarray | None = None
+
+    def _can_drive() -> bool:
+        if not adapter.window_alive():
+            return False
+        if adapter.foreground():
+            return True
+        return bool(allow_background and adapter.capturable())
+
+    def _hold(want: bool) -> bool:
+        nonlocal used_background
+        if want and not adapter.foreground():
+            used_background = True
+        return set_left_hold(adapter, want, allow_background=allow_background)
+
+    try:
+        if not _can_drive() or not _hold(True):
+            return ReelResult(outcome="focus_lost", red_events=0, used_background=used_background)
+
+        while now_fn() < reel_deadline:
+            if is_stopped():
+                outcome = "stopped"
+                break
+            if not _can_drive():
+                outcome = "focus_lost"
+                break
+
+            frame = capture_frame()
+            if frame is None:
+                if sleep_fn(0.05) is False:
+                    outcome = "stopped"
+                    break
+                continue
+
+            now = now_fn()
+            elapsed = now - reel_start
+
+            # Priority 1: New-catch cream dialogue bubble popped up -> release immediately.
+            if detect_dialogue is not None and detect_dialogue(frame) is not None:
+                _hold(False)
+                outcome = "new_catch"
+                dialogue_frame = frame
+                break
+
+            # Priority 2: Bottom-right Tab icon returned -> catch completed.
+            if vision.tool_tab_ready and elapsed >= 1.0:
+                if vision.is_tool_visible(frame):
+                    tab_visible_streak += 1
+                    if tab_visible_streak >= 2:
+                        _hold(False)
+                        outcome = "caught"
+                        break
+                else:
+                    tab_visible_streak = 0
+
+            # Priority 3: Initial hookset lift protection (unconditional hold, ignore early splash).
+            if elapsed < initial_lift_s:
+                if not _hold(True):
+                    outcome = "focus_lost"
+                    break
+                if sleep_fn(0.05) is False:
+                    outcome = "stopped"
+                    break
+                continue
+
+            # Priority 4: Red tension line anti-snap -> release hold & pulse-tap safely.
+            red_seg = vision.detect_red_line(frame, region=line_lock.region)
+            if red_seg is not None:
+                line_lock.observe(red_seg)
+                red_clear_streak = 0
+                if not red_active:
+                    red_active = True
+                    red_events += 1
+                    _hold(False)
+                    # Brief initial tension relief before starting gentle pulse taps.
+                    next_tap_at = now + 0.06
+                    if sleep_fn(0.05) is False:
+                        outcome = "stopped"
+                        break
+                    continue
+
+                if now >= next_tap_at:
+                    if not _hold(True):
+                        outcome = "focus_lost"
+                        break
+                    if sleep_fn(red_tap_pulse) is False:
+                        _hold(False)
+                        outcome = "stopped"
+                        break
+                    _hold(False)
+                    next_tap_at = now_fn() + max(0.05, red_tap_interval - red_tap_pulse)
+                else:
+                    _hold(False)
+                    wait_s = min(0.05, max(0.02, next_tap_at - now))
+                    if sleep_fn(wait_s) is False:
+                        outcome = "stopped"
+                        break
+            else:
+                if red_active:
+                    red_clear_streak += 1
+                    if red_clear_streak < RED_CLEAR_CONFIRM_FRAMES:
+                        _hold(False)
+                        if sleep_fn(0.05) is False:
+                            outcome = "stopped"
+                            break
+                        continue
+                    red_active = False
+                    red_clear_streak = 0
+                if not _hold(True):
+                    outcome = "focus_lost"
+                    break
+                if sleep_fn(0.055) is False:
+                    outcome = "stopped"
+                    break
+    finally:
+        set_left_hold(adapter, False, allow_background=allow_background)
+
+    return ReelResult(
+        outcome=outcome,
+        red_events=red_events,
+        used_background=used_background,
+        dialogue_frame=dialogue_frame,
+    )

@@ -68,6 +68,8 @@ class ForegroundInput:
         self.ready = ready
         self.held = set()
         self.buttons = set()
+        self._bg_left_held = False
+        self._bg_left_lparam = 0
         self.bindings = bindings or GameKeys()
         if os.name != "nt":
             raise NavigationError("前台导航仅支持 Windows 游戏窗口。")
@@ -672,6 +674,44 @@ class ForegroundInput:
         session = active_session()
         return session.generation if session else 0
 
+    def bg_left_down(self) -> bool:
+        """Hold Left Mouse via window message without stealing focus or moving the cursor.
+
+        Used by background fishing reel where Unity reads button state directly without
+        requiring screen cursor positioning.
+        """
+        if self.stopped() or not self.capturable():
+            return False
+        if self._bg_left_held:
+            return True
+        rect = wintypes.RECT()
+        if not self.user32.GetClientRect(self.hwnd, ctypes.byref(rect)):
+            return False
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+        if width <= 0 or height <= 0:
+            return False
+        cx = width // 2
+        cy = height // 2
+        lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+        if not self.user32.PostMessageW(self.hwnd, _WM_MOUSEMOVE, 0, lparam):
+            return False
+        if not self.user32.PostMessageW(self.hwnd, _WM_LBUTTONDOWN, _MK_LBUTTON, lparam):
+            return False
+        self._bg_left_held = True
+        self._bg_left_lparam = lparam
+        return True
+
+    def bg_left_up(self) -> None:
+        """Release any background Left Mouse hold posted by `bg_left_down`."""
+        if not self._bg_left_held:
+            return
+        lparam = self._bg_left_lparam
+        self._bg_left_held = False
+        self._bg_left_lparam = 0
+        if self.user32.IsWindow(self.hwnd):
+            self.user32.PostMessageW(self.hwnd, _WM_LBUTTONUP, 0, lparam)
+
     def release(self):
         # Maa Seize's key_up can refocus the game. Direct ups on focus loss avoid
         # stealing focus while still preventing globally stuck movement keys.
@@ -679,6 +719,7 @@ class ForegroundInput:
             self.release_key(key)
         for button in list(self.buttons):
             self.release_mouse(button)
+        self.bg_left_up()
 
     def face_camera(self):
         """Align the character to the camera with a brief Ctrl+forward pulse."""

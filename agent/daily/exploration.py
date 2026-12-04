@@ -622,65 +622,21 @@ class Exploration(Runtime):
             return adapter.click_mouse(binding.code, seconds=0.04)
         return bool(self.controller.post_click_key(binding.code).wait().succeeded)
 
-    def _run_auto_reel(self, adapter: ForegroundInput, vision) -> tuple[str, int]:
-        """Hold Left Mouse to reel a hooked fish, releasing whenever the red tension line appears."""
-        from fishing_vision import set_left_hold as _set_left_hold
+    def _run_auto_reel(self, adapter: ForegroundInput, vision):
+        """Reel a hooked fish with initial lift hold, red-line pulsing, and background support."""
+        from fishing_vision import run_reel_loop
 
-        reel_start = wall_time.monotonic()
-        reel_deadline = reel_start + 45.0
-        tab_visible_streak = 0
-        red_active = False
-        red_pauses = 0
-        outcome = "timeout"
-
-        try:
-            _set_left_hold(adapter, True)
-            while wall_time.monotonic() < reel_deadline and not self.stopped:
-                if not adapter.window_alive() or not adapter.foreground():
-                    outcome = "focus_lost"
-                    break
-                frame = self._capture_assist()
-                if frame is None:
-                    if not self._assist_pause(0.06):
-                        break
-                    continue
-
-                elapsed = wall_time.monotonic() - reel_start
-
-                # Priority 1: New-catch cream dialogue bubble popped up -> release immediately.
-                if self._detector.ready and self._detector.detect(frame) is not None:
-                    _set_left_hold(adapter, False)
-                    outcome = "new_catch"
-                    break
-
-                # Priority 2: Bottom-right Tab icon returned -> catch completed.
-                if vision.tool_tab_ready and elapsed >= 1.0:
-                    if vision.is_tool_visible(frame):
-                        tab_visible_streak += 1
-                        if tab_visible_streak >= 2:
-                            _set_left_hold(adapter, False)
-                            outcome = "caught"
-                            break
-                    else:
-                        tab_visible_streak = 0
-
-                # Priority 3: Red tension line anti-snap protection.
-                if vision.has_red_line(frame):
-                    _set_left_hold(adapter, False)
-                    if not red_active:
-                        red_active = True
-                        red_pauses += 1
-                    if not self._assist_pause(0.10):
-                        break
-                else:
-                    red_active = False
-                    _set_left_hold(adapter, True)
-                    if not self._assist_pause(0.06):
-                        break
-        finally:
-            _set_left_hold(adapter, False)
-
-        return (outcome, red_pauses)
+        return run_reel_loop(
+            adapter,
+            vision,
+            capture_frame=self._capture_assist,
+            sleep_fn=self._assist_pause,
+            is_stopped=lambda: self.stopped,
+            now_fn=wall_time.monotonic,
+            detect_dialogue=self._detector.detect if self._detector.ready else None,
+            reel_timeout=45.0,
+            allow_background=not adapter.capture_requires_foreground,
+        )
 
     def _pickup_filter_config(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         params = node_action_params(self.context, "MaaPetit_Assist_PickupFilter")
@@ -756,7 +712,8 @@ class Exploration(Runtime):
                 filter_notes.append(f"补充：{preview}")
             enabled_desc.append(f"自动拾取（{'，'.join(filter_notes)}）")
         if fishing_on:
-            enabled_desc.append("自动提竿（咬钩自动收线 + 红线防断线）")
+            bg_note = "，支持后台收线" if not adapter.capture_requires_foreground else ""
+            enabled_desc.append(f"自动提竿（咬钩自动收线 + 红线点按防断线{bg_note}）")
         if auto_eat_on:
             enabled_desc.append("自动吃食物（饥饿值为 0 且已配置食物时按 Z）")
         self.log(f"常驻辅助已启动：{'、'.join(enabled_desc)}。")
@@ -811,7 +768,10 @@ class Exploration(Runtime):
                 if pickup_on:
                     schedule.intervals["pickup"] = self.PICKUP_INTERVAL if foreground else 0.30
                 if fishing_on:
-                    schedule.intervals["fishing"] = self.FISHING_INTERVAL if foreground else 0.50
+                    can_bg_fish = not adapter.capture_requires_foreground
+                    schedule.intervals["fishing"] = (
+                        self.FISHING_INTERVAL if (foreground or can_bg_fish) else 0.50
+                    )
                 if auto_eat_on:
                     schedule.intervals["auto_eat"] = self.AUTO_EAT_INTERVAL if foreground else 1.20
 
@@ -910,10 +870,13 @@ class Exploration(Runtime):
 
                 if "fishing" in due and self._fishing_vision is not None:
                     fishing_acted = False
+                    can_reel_now = adapter.foreground() or (
+                        not adapter.capture_requires_foreground and adapter.capturable()
+                    )
                     if (
                         not dialogue_active_now
                         and frame is not None
-                        and adapter.foreground()
+                        and can_reel_now
                         and not self.stopped
                     ):
                         # Only scan for bite icon when actively fishing (Tab hidden) or if tool_tab unavailable.
@@ -926,9 +889,10 @@ class Exploration(Runtime):
                             if bite is not None:
                                 fishing_acted = True
                                 reels += 1
-                                outcome, red_pauses = self._run_auto_reel(adapter, self._fishing_vision)
+                                result = self._run_auto_reel(adapter, self._fishing_vision)
+                                bg_tag = "，后台收线" if result.used_background else ""
                                 self.log(
-                                    f"自动提竿第 {reels} 次完成（状态：{outcome}，红线松手 {red_pauses} 次）。",
+                                    f"自动提竿第 {reels} 次完成（状态：{result.outcome}，红线控线 {result.red_events} 次{bg_tag}）。",
                                     detail=True,
                                 )
                     schedule.checked("fishing", wall_time.monotonic(), acted=fishing_acted)

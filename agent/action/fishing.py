@@ -29,7 +29,7 @@ from maa.custom_action import CustomAction
 from client_config import parse_custom_param
 from daily.exploration import DialogueDetector
 from daily.runtime import Runtime
-from fishing_vision import BiteHit, FishingVision, set_left_hold as _set_left_hold
+from fishing_vision import BiteHit, FishingVision, run_reel_loop, set_left_hold as _set_left_hold
 from food_vision import FoodVision, VK_Z
 from registration import agent_action
 from task_control import task_time
@@ -411,7 +411,7 @@ class FishingAction(CustomAction):
 
                 exhausted_recoveries = 0
 
-                # ── Stage 3: Hold Left Mouse to reel + release on red tension line ─
+                # ── Stage 3: Initial lift hold + red-line pulsed tapping + round region lock ─
                 reel_outcome = "new_catch" if early_dialogue else "timeout"
                 red_pauses = 0
                 dialogue_catch_frame = frame if early_dialogue else None
@@ -420,50 +420,23 @@ class FishingAction(CustomAction):
                         f"第 {idx} 竿检测到咬钩图标（scale={bite_hit.scale:.2f}, cc={bite_hit.cc_score:.2f}, sq={bite_hit.sq_score:.2f}），按住左键收线。",
                         detail=True,
                     )
-                    reel_start = task_time.monotonic()
-                    reel_deadline = reel_start + reel_timeout
-                    tab_visible_streak = 0
-                    red_active = False
+                    reel_result = run_reel_loop(
+                        adapter,
+                        vision,
+                        capture_frame=runtime.capture,
+                        sleep_fn=runtime.sleep,
+                        is_stopped=lambda: runtime.stopped,
+                        now_fn=task_time.monotonic,
+                        detect_dialogue=detector.detect,
+                        reel_timeout=reel_timeout,
+                        allow_background=not adapter.capture_requires_foreground,
+                    )
+                    reel_outcome = reel_result.outcome
+                    red_pauses = reel_result.red_events
+                    if reel_result.dialogue_frame is not None:
+                        dialogue_catch_frame = reel_result.dialogue_frame
 
-                    try:
-                        _set_left_hold(adapter, True)
-                        while task_time.monotonic() < reel_deadline and not runtime.stopped:
-                            frame = runtime.capture()
-                            elapsed = task_time.monotonic() - reel_start
-
-                            # Priority 1: New species catch dialogue bubble.
-                            if detector.detect(frame) is not None:
-                                _set_left_hold(adapter, False)
-                                reel_outcome = "new_catch"
-                                dialogue_catch_frame = frame
-                                break
-
-                            # Priority 2: Bottom-right Tab icon returns -> fish caught / reel finished.
-                            if vision.tool_tab_ready and elapsed >= 1.0:
-                                if vision.is_tool_visible(frame):
-                                    tab_visible_streak += 1
-                                    if tab_visible_streak >= 2:
-                                        _set_left_hold(adapter, False)
-                                        reel_outcome = "caught"
-                                        break
-                                else:
-                                    tab_visible_streak = 0
-
-                            # Priority 3: Red tension line anti-snap protection.
-                            if vision.has_red_line(frame):
-                                _set_left_hold(adapter, False)
-                                if not red_active:
-                                    red_active = True
-                                    red_pauses += 1
-                                runtime.sleep(0.10)
-                            else:
-                                red_active = False
-                                _set_left_hold(adapter, True)
-                                runtime.sleep(0.06)
-                    finally:
-                        _set_left_hold(adapter, False)
-
-                if runtime.stopped:
+                if runtime.stopped or reel_outcome == "stopped":
                     return False
 
                 # ── Stage 4: Settle / dismiss new-catch dialogue & record harvest ──
@@ -476,7 +449,7 @@ class FishingAction(CustomAction):
                     )
                     name_tag = f"「{caught_name}」" if caught_name else ""
                     runtime.log(
-                        f"第 {idx} 竿触发新图鉴/渔获气泡{name_tag}（红线松手 {red_pauses} 次），自动关闭气泡。",
+                        f"第 {idx} 竿触发新图鉴/渔获气泡{name_tag}（红线控线 {red_pauses} 次），自动关闭气泡。",
                         detail=True,
                     )
                     for _ in range(8):
@@ -498,10 +471,12 @@ class FishingAction(CustomAction):
                         runtime.sleep(0.25)
                         caught_name = self._record_catch_ocr(runtime, harvest_counts)
                     name_tag = f"（{caught_name}）" if caught_name else ""
-                    runtime.log(f"第 {idx} 竿成功收竿{name_tag}（红线松手 {red_pauses} 次）。", detail=True)
+                    runtime.log(f"第 {idx} 竿成功收竿{name_tag}（红线控线 {red_pauses} 次）。", detail=True)
+                elif reel_outcome == "focus_lost":
+                    runtime.log(f"第 {idx} 竿收线期间游戏窗口不可捕获或已最小化，已安全松开左键。", detail=True)
                 else:
                     runtime.log(f"第 {idx} 竿收线超过 {reel_timeout:.0f}s，已安全松开左键。", detail=True)
-                    runtime.diagnostic("fishing_reel_timeout", f"第 {idx} 竿收线超时（红线松手 {red_pauses} 次）")
+                    runtime.diagnostic("fishing_reel_timeout", f"第 {idx} 竿收线超时（红线控线 {red_pauses} 次）")
 
                 runtime.sleep(0.55 if (reel_outcome == "caught" and record_harvest) else 0.65)
         finally:
