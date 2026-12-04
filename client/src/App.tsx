@@ -1700,11 +1700,6 @@ function App() {
         if (!next && !otherOn) {
           setExplorationEnabled(false);
         } else if (next) {
-          if (!assistOn) {
-            for (const { key } of explorationFeatures) {
-              if (key !== 'AssistDialogue') store.setExplorationFeature(key, false);
-            }
-          }
           setExplorationEnabled(true);
         }
         toast.info(next ? `常驻自动对话已开启（${toggleDialogueKey}）` : `常驻自动对话已暂停（${toggleDialogueKey}）`, {
@@ -1790,11 +1785,6 @@ function App() {
         if (!next && !otherOn) {
           setExplorationEnabled(false);
         } else if (next) {
-          if (!assistOn) {
-            for (const { key } of explorationFeatures) {
-              if (key !== 'AssistDialogue') store.setExplorationFeature(key, false);
-            }
-          }
           setExplorationEnabled(true);
         }
         const label = formatHotkeyLabel(toggleDialogueKey);
