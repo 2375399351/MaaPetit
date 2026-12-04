@@ -1,0 +1,10 @@
+{
+  "name": "sakura",
+  "label": {"zh-CN": "绯樱粉霞", "zh-TW": "緋櫻粉霞", "en-US": "Blossom Rose"},
+  "default": "#cf4d79",
+  "hover": "#b33d65",
+  "secondary": "#e89c6c",
+  "light": "#fce7ef",
+  "lightDark": "#381f2a",
+  "dark": {"default": "#f58eb2", "hover": "#f8a9c4", "secondary": "#f5b48c"}
+}

@@ -1,7 +1,7 @@
 {
   "name": "dark",
-  "bg": {"primary": "#171f1d", "secondary": "#1f2926", "tertiary": "#273330", "hover": "#303f3b", "active": "#3a4c47"},
-  "text": {"primary": "#f3f2e8", "secondary": "#c8d0c7", "tertiary": "#adb7ae", "muted": "#92a096"},
-  "border": {"default": "#32403c", "strong": "#4b5e58"},
-  "shadow": {"sm": "0 1px 3px rgb(0 0 0 / 0.24)", "md": "0 4px 14px rgb(0 0 0 / 0.30)", "lg": "0 12px 36px rgb(0 0 0 / 0.38)"}
+  "bg": {"primary": "#16181d", "secondary": "#1e2128", "tertiary": "#262a33", "hover": "#2f3440", "active": "#393f4e"},
+  "text": {"primary": "#eef0f5", "secondary": "#c5cbd6", "tertiary": "#9ea6b5", "muted": "#7e8798"},
+  "border": {"default": "#2e333f", "strong": "#434a5a"},
+  "shadow": {"sm": "0 1px 3px rgb(0 0 0 / 0.28)", "md": "0 4px 14px rgb(0 0 0 / 0.34)", "lg": "0 12px 36px rgb(0 0 0 / 0.42)"}
 }

@@ -67,14 +67,16 @@ export interface ThemeConfig {
 /** 支持的主题模式 */
 export type ThemeMode = 'light' | 'dark';
 
-/** 预设强调色名称（内置 — 《星布谷地》专属色板） */
+/** 预设强调色名称（内置 — 鹊可风格、星布谷地及多色色板） */
 export type PresetAccentColor =
-  | 'clover' // 星野苔绿
-  | 'lagoon' // 星屿海蓝
+  | 'quece' // 鹊可羽蓝
+  | 'petit' // 星布谷地
   | 'starlight' // 络米星金
+  | 'sakura' // 绯樱粉霞
   | 'terracotta' // 飞件暖橙
+  | 'violet' // 紫藤梦境
   | 'twilight' // 星夜靛蓝
-  | 'pebble'; // 谷地石青
+  | 'crimson'; // 莓果绯红
 
 /** 支持的强调色名称
  *

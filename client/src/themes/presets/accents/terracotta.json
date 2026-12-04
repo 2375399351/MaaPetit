@@ -1,10 +1,10 @@
 {
   "name": "terracotta",
-  "label": {"zh-CN": "飞件暖橙", "zh-TW": "飛件暖橙", "en-US": "Mailbox Terracotta"},
-  "default": "#bc5737",
-  "hover": "#9e462a",
-  "secondary": "#c88a24",
-  "light": "#f8eae5",
-  "lightDark": "#38241e",
-  "dark": {"default": "#f09c7e", "hover": "#f5b29a", "secondary": "#f0c869"}
+  "label": {"zh-CN": "飞件暖橙", "zh-TW": "飛件暖橙", "en-US": "Mailbox Coral"},
+  "default": "#d15832",
+  "hover": "#b34725",
+  "secondary": "#e09f3e",
+  "light": "#fbeae4",
+  "lightDark": "#38231b",
+  "dark": {"default": "#f49574", "hover": "#f8ae93", "secondary": "#f2c46d"}
 }

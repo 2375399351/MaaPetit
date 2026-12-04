@@ -27,7 +27,7 @@ export interface WebUIAppearance {
 
 const defaultAppearance: WebUIAppearance = {
   theme: 'system',
-  accentColor: 'rosegold',
+  accentColor: 'quece',
   language: 'system',
   backgroundOpacity: 50,
   customAccents: [],

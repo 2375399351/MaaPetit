@@ -1,0 +1,10 @@
+{
+  "name": "violet",
+  "label": {"zh-CN": "紫藤梦境", "zh-TW": "紫藤夢境", "en-US": "Wisteria Violet"},
+  "default": "#7352c8",
+  "hover": "#5e3fb0",
+  "secondary": "#e084b4",
+  "light": "#eee9fa",
+  "lightDark": "#28213d",
+  "dark": {"default": "#b197fc", "hover": "#c4b0fd", "secondary": "#f2a4cc"}
+}

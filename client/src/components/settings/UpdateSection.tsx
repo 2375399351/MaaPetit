@@ -545,7 +545,7 @@ export function UpdateSection() {
               )}
 
               {/* 更新状态显示 */}
-              {updateInfo && !updateInfo.hasUpdate && !updateInfo.errorCode && (
+              {!updateCheckLoading && updateInfo && !updateInfo.hasUpdate && !updateInfo.errorCode && (
                 <p className="text-xs text-center text-text-muted">
                   {t('mirrorChyan.upToDate', { version: updateInfo.versionName })}
                 </p>

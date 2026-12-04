@@ -19,12 +19,14 @@ const logger = createLogger('Theme');
 // 静态导入所有主题预设（Vite 需要静态导入才能正确打包）
 import lightTheme from './presets/light.json';
 import darkTheme from './presets/dark.json';
-import cloverAccent from './presets/accents/clover.json';
-import lagoonAccent from './presets/accents/lagoon.json';
+import queceAccent from './presets/accents/quece.json';
+import petitAccent from './presets/accents/petit.json';
 import starlightAccent from './presets/accents/starlight.json';
+import sakuraAccent from './presets/accents/sakura.json';
 import terracottaAccent from './presets/accents/terracotta.json';
+import violetAccent from './presets/accents/violet.json';
 import twilightAccent from './presets/accents/twilight.json';
-import pebbleAccent from './presets/accents/pebble.json';
+import crimsonAccent from './presets/accents/crimson.json';
 
 /** 模式主题映射 */
 const modeThemes: Record<ThemeMode, ModeTheme> = {
@@ -32,27 +34,48 @@ const modeThemes: Record<ThemeMode, ModeTheme> = {
   dark: darkTheme as ModeTheme,
 };
 
-/** 强调色主题映射（内置预设） */
+/** 强调色主题映射（内置预设，默认鹊可羽蓝，其次星布谷地与多色系） */
 const accentThemes: Record<AccentColor, AccentTheme> = {
-  clover: cloverAccent as AccentTheme,
-  lagoon: lagoonAccent as AccentTheme,
+  quece: queceAccent as AccentTheme,
+  petit: petitAccent as AccentTheme,
   starlight: starlightAccent as AccentTheme,
+  sakura: sakuraAccent as AccentTheme,
   terracotta: terracottaAccent as AccentTheme,
+  violet: violetAccent as AccentTheme,
   twilight: twilightAccent as AccentTheme,
-  pebble: pebbleAccent as AccentTheme,
+  crimson: crimsonAccent as AccentTheme,
 };
 
 /** 默认强调色；配置中保存的旧预设已移除时也回到这里。 */
-const DEFAULT_ACCENT: AccentColor = 'clover';
+const DEFAULT_ACCENT: AccentColor = 'quece';
 
-/** 白字在强调色上看不清时改用深色字，自定义强调色同样适用。 */
-function onAccentColor(hex: string): string {
+function relativeLuminance(hex: string): number {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return 0.5;
   const channel = (start: number) => {
     const value = parseInt(hex.slice(start, start + 2), 16) / 255;
     return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
   };
-  const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
-  return 1.05 / (luminance + 0.05) >= 4.5 ? '#ffffff' : '#171f1d';
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+}
+
+function contrastRatio(a: string, b: string): number {
+  const l1 = relativeLuminance(a);
+  const l2 = relativeLuminance(b);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+/** 白字在强调色上看不清时改用深色字，自定义强调色同样适用。 */
+function onAccentColor(hex: string): string {
+  const luminance = relativeLuminance(hex);
+  return 1.05 / (luminance + 0.05) >= 4.5 ? '#ffffff' : '#16181d';
+}
+
+/** 日志信息色跟随当前主题强调色，若自定义强调色在当前背景下对比度不足则回退为可读天蓝色。 */
+function logInfoColor(accentHex: string, bgHex: string, isDark: boolean): string {
+  if (contrastRatio(accentHex, bgHex) >= 3.2) {
+    return accentHex;
+  }
+  return isDark ? '#6ec0ff' : '#2b83cf';
 }
 
 /** 运行时注册的自定义强调色主题
@@ -70,12 +93,12 @@ const registeredCustomAccentNames = new Set<AccentColor>();
  */
 const semanticColors = {
   light: { success: '#2d7a52', warning: '#a87018', error: '#c0443d' },
-  dark: { success: '#87d8ab', warning: '#f0c875', error: '#f59891' },
+  dark: { success: '#6fd39e', warning: '#f0c875', error: '#f59891' },
 };
 
 /** 当前主题状态 */
 let currentMode: ThemeMode = 'light';
-let currentAccent: AccentColor = 'clover';
+let currentAccent: AccentColor = 'quece';
 
 /**
  * 将主题配置应用到 CSS 变量
@@ -124,8 +147,8 @@ function applyCSSVariables(mode: ModeTheme, accent: AccentTheme, isDark: boolean
   root.style.setProperty('--color-info', accentColor);
   root.style.setProperty('--color-warning', semantic.warning);
   root.style.setProperty('--color-error', semantic.error);
-  // Logs have their own readable information color even with a dark custom accent.
-  root.style.setProperty('--color-log-info', isDark ? '#7fd4a4' : '#246646');
+  // Logs follow the active accent when contrast is readable, avoiding a fixed green tint.
+  root.style.setProperty('--color-log-info', logInfoColor(accentColor, mode.bg.secondary, isDark));
 }
 
 /**

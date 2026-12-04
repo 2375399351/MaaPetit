@@ -1,7 +1,7 @@
 {
   "name": "light",
-  "bg": {"primary": "#f6f4ea", "secondary": "#fffef9", "tertiary": "#edeadd", "hover": "#e5e2d3", "active": "#dbd7c5"},
-  "text": {"primary": "#27302a", "secondary": "#4d5a51", "tertiary": "#5e6c62", "muted": "#728076"},
-  "border": {"default": "#dfdcca", "strong": "#c5c0aa"},
-  "shadow": {"sm": "0 1px 2px rgb(39 54 44 / 0.05)", "md": "0 4px 14px rgb(39 54 44 / 0.07)", "lg": "0 12px 36px rgb(39 54 44 / 0.11)"}
+  "bg": {"primary": "#f5f6f9", "secondary": "#ffffff", "tertiary": "#eceff4", "hover": "#e3e7ef", "active": "#d7dde8"},
+  "text": {"primary": "#1e2430", "secondary": "#475063", "tertiary": "#5e687c", "muted": "#778196"},
+  "border": {"default": "#dde2eb", "strong": "#c2cad8"},
+  "shadow": {"sm": "0 1px 2px rgb(18 24 38 / 0.05)", "md": "0 4px 14px rgb(18 24 38 / 0.07)", "lg": "0 12px 36px rgb(18 24 38 / 0.11)"}
 }

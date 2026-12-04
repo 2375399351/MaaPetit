@@ -244,6 +244,7 @@ const MAX_RECENTLY_CLOSED = 30;
 const RETIRED_ACCENTS = new Set<string>([
   'emerald', 'lava', 'titanium', 'celadon', 'danxia', 'deepsea', 'cambrian', 'pearl',
   'rosegold', 'gold', 'celeste', 'meadow', 'starsea', 'dream', 'slate',
+  'clover', 'lagoon', 'pebble',
 ]);
 
 export const useAppStore = create<AppState>()(
@@ -254,7 +255,7 @@ export const useAppStore = create<AppState>()(
 
     // 主题和语言
     theme: 'light',
-    accentColor: 'clover',
+    accentColor: 'quece',
     language: 'system',
     backgroundImage: undefined,
     backgroundOpacity: 50,
@@ -365,7 +366,7 @@ export const useAppStore = create<AppState>()(
         }));
         const { theme, accentColor } = get();
         if (accentColor === accent.name) {
-          const defaultAccent: AccentColor = 'clover';
+          const defaultAccent: AccentColor = 'quece';
           set({ accentColor: defaultAccent });
           const mode = resolveThemeMode(theme);
           applyTheme(mode, defaultAccent);
@@ -1307,7 +1308,7 @@ export const useAppStore = create<AppState>()(
 
       // 配置里可能保存着已移除的旧预设，自定义强调色稍后注册，这里只认旧预设名。
       const savedAccent = config.settings.accentColor as AccentColor | undefined;
-      const configAccentColor: AccentColor = !savedAccent || RETIRED_ACCENTS.has(savedAccent) ? 'clover' : savedAccent;
+      const configAccentColor: AccentColor = !savedAccent || RETIRED_ACCENTS.has(savedAccent) ? 'quece' : savedAccent;
 
       // WebUI 模式下：缓存后端外观 & 布局设置，使用 localStorage 本地值
       const isWebUI = !isTauri();

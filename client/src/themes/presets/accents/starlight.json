@@ -1,10 +1,10 @@
 {
   "name": "starlight",
   "label": {"zh-CN": "络米星金", "zh-TW": "絡米星金", "en-US": "Lemi Starlight"},
-  "default": "#a8741a",
-  "hover": "#8d6013",
-  "secondary": "#2f7d57",
-  "light": "#f7eed8",
-  "lightDark": "#342d1d",
-  "dark": {"default": "#ecc469", "hover": "#f4d488", "secondary": "#7fd4a4"}
+  "default": "#b57816",
+  "hover": "#966210",
+  "secondary": "#d97736",
+  "light": "#f8efd9",
+  "lightDark": "#332a18",
+  "dark": {"default": "#f0c45c", "hover": "#f6d47f", "secondary": "#f29c64"}
 }

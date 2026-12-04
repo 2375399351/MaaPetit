@@ -1,0 +1,10 @@
+{
+  "name": "crimson",
+  "label": {"zh-CN": "莓果绯红", "zh-TW": "莓果緋紅", "en-US": "Berry Crimson"},
+  "default": "#c43b4b",
+  "hover": "#a62e3c",
+  "secondary": "#e893a2",
+  "light": "#fbe7ea",
+  "lightDark": "#3a1e24",
+  "dark": {"default": "#f4828f", "hover": "#f79ea8", "secondary": "#f5b0bc"}
+}

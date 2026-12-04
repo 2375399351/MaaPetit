@@ -329,12 +329,13 @@ export async function checkUpdate(options: CheckUpdateOptions): Promise<UpdateIn
       // code 非 0 但仍可能有版本信息，根据版本比较判断是否有更新
       if (data.data?.version_name) {
         const hasUpdate = compareVersions(data.data.version_name, currentVersion) > 0;
+        const normalizedCurrent = `v${currentVersion.replace(/^v/i, '')}`;
         log.info(
-          `更新检查完成（带错误码）: 最新版本=${data.data.version_name}, 有更新=${hasUpdate}`,
+          `更新检查完成（带错误码）: 远端版本=${data.data.version_name}, 当前版本=${normalizedCurrent}, 有更新=${hasUpdate}`,
         );
         return {
           hasUpdate,
-          versionName: data.data.version_name,
+          versionName: hasUpdate ? data.data.version_name : normalizedCurrent,
           releaseNote: data.data.release_note || '',
           channel: data.data.channel,
           fileSize: data.data.filesize,
@@ -376,17 +377,20 @@ export async function checkUpdate(options: CheckUpdateOptions): Promise<UpdateIn
   const usableUrl = !sha256 || (checksum && /^[a-f0-9]{64}$/.test(checksum)) ? downloadUrl : undefined;
   if (downloadUrl && !usableUrl) log.warn('Mirror酱下载校验值无效，改用免费线路');
 
-  // 比较版本号判断是否有更新
+  // 比较版本号判断是否有更新；若 Mirror酱远端版本滞后于本地版本，不覆盖当前版本号显示
   const hasUpdate = compareVersions(version_name, currentVersion) > 0;
+  const normalizedCurrent = `v${currentVersion.replace(/^v/i, '')}`;
 
-  log.info(`更新检查完成: 最新版本=${version_name}, 有更新=${hasUpdate}`);
+  log.info(
+    `更新检查完成: Mirror酱版本=${version_name}, 当前版本=${normalizedCurrent}, 有更新=${hasUpdate}`,
+  );
 
   // 从下载 URL 中提取文件名
   const filename = downloadUrl ? extractFilenameFromUrl(downloadUrl) : undefined;
 
   return {
     hasUpdate,
-    versionName: version_name,
+    versionName: hasUpdate ? version_name : normalizedCurrent,
     releaseNote: release_note || '',
     downloadUrl: usableUrl,
     sha256: usableUrl ? checksum : undefined,
@@ -919,10 +923,11 @@ async function checkGitHubUpdate(options: CheckAndDownloadOptions, targetVersion
       : undefined;
     const selected = patch || asset;
     if (patch) log.info(`选择增量更新: ${baseVersion} → ${version}，${patch.size} 字节`);
-    log.info(`GitHub 更新检查完成: 最新版本=${release.tag_name}, 有更新=${hasUpdate}`);
+    const normalizedCurrent = `v${baseVersion}`;
+    log.info(`GitHub 更新检查完成: 最新版本=${release.tag_name}, 当前版本=${normalizedCurrent}, 有更新=${hasUpdate}`);
     return {
       hasUpdate,
-      versionName: hasUpdate ? release.tag_name : currentVersion,
+      versionName: hasUpdate ? release.tag_name : normalizedCurrent,
       releaseNote: release.body || '',
       downloadUrl: hasUpdate ? selected.browser_download_url : undefined,
       filename: selected.name,
@@ -955,7 +960,6 @@ export async function checkAndPrepareDownload(
   }
 
   const updateInfo = await checkUpdate(options);
-  if (updateInfo && !updateInfo.hasUpdate && !updateInfo.errorCode) return updateInfo;
   if (updateInfo?.hasUpdate && updateInfo.downloadUrl) {
     log.info('使用 Mirror酱 下载链接');
     return updateInfo;
@@ -963,9 +967,13 @@ export async function checkAndPrepareDownload(
   if (options.githubUrl) {
     try {
       // Use the same selector as GitHub-only installs, including project patches.
-      const github = await checkGitHubUpdate(options,
-        updateInfo?.hasUpdate && !updateInfo.errorCode ? updateInfo.versionName : undefined);
-      if (github) {
+      // Even when MirrorChyan reports up-to-date, fall back to GitHub so a lagging
+      // MirrorChyan index never hides a newly published GitHub release.
+      const targetVersion = updateInfo?.hasUpdate && !updateInfo.errorCode
+        ? updateInfo.versionName
+        : undefined;
+      const github = await checkGitHubUpdate(options, targetVersion);
+      if (github && (github.hasUpdate || !updateInfo || updateInfo.errorCode)) {
         const cdkError = updateInfo?.errorCode && updateInfo.errorCode >= 7001 && updateInfo.errorCode <= 7005;
         return {
           ...github,
