@@ -128,21 +128,45 @@ def whiteness_highpass(bgr: np.ndarray) -> np.ndarray:
 
 
 def segment_open_ocean(bgr: np.ndarray) -> np.ndarray:
-    """Return binary uint8 mask (0/255) of deep fish-bearing ocean water.
+    """Return binary uint8 mask (0/255) of deep fish-bearing ocean water across lighting modes.
 
-    Deep ocean strongly absorbs red light (R <= 14, S >= 225, H in [93, 112], V >= 76),
-    cleanly separating unwalkable deep water from shallow green coral shoals, wet/dry
-    beach sand, boulders, and wooden pier structures. Interior holes (fish silhouettes
-    and cast reticles surrounded by deep water) are filled without bridging onto sand.
+    Uses lighting-adaptive red suppression (`R / B <= 0.24`), blue-over-green dominance
+    (`B - G >= 10`), and an adaptive per-frame brightness floor (`0.65 * median_ocean_V`,
+    clamped to `[32, 95]`) so deep ocean segments cleanly from bright noon and warm sunset
+    through twilight and dark night, while excluding shallow green coral shoals, wet/dry
+    beach sand, boulders, and piers. Interior holes (fish shadows, cast reticles, moonlight
+    reflections) are filled without bridging onto sand.
     """
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    r = bgr[:, :, 2]
+    b = bgr[:, :, 0].astype(np.float32)
+    g = bgr[:, :, 1].astype(np.float32)
+    r = bgr[:, :, 2].astype(np.float32)
+    hh = hsv[:, :, 0]
+    ss = hsv[:, :, 1]
+    vv = hsv[:, :, 2]
+
+    r_ratio = r / np.maximum(b, 1.0)
+    seed = (
+        (hh >= 93)
+        & (hh <= 122)
+        & (ss >= 165)
+        & (vv >= 32)
+        & (r_ratio <= 0.24)
+        & ((b - g) >= 14.0)
+    )
+    seed_vs = vv[seed]
+    if seed_vs.size >= 3000:
+        v_floor = max(32.0, min(95.0, float(np.median(seed_vs)) * 0.65))
+    else:
+        v_floor = 48.0
+
     core = (
-        (hsv[:, :, 0] >= 93)
-        & (hsv[:, :, 0] <= 112)
-        & (hsv[:, :, 1] >= 225)
-        & (hsv[:, :, 2] >= 76)
-        & (r <= 14)
+        (hh >= 92)
+        & (hh <= 122)
+        & (ss >= 165)
+        & (vv >= v_floor)
+        & (r_ratio <= 0.24)
+        & ((b - g) >= 10.0)
     ).astype(np.uint8) * 255
 
     core = cv2.morphologyEx(
@@ -159,12 +183,12 @@ def segment_open_ocean(bgr: np.ndarray) -> np.ndarray:
         ocean, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31))
     )
 
-    # Fill enclosed interior holes (fish shadows, reticles, small wave foam spots).
+    # Fill enclosed interior holes (fish shadows, reticles, small wave foam / moon spots).
     inv = cv2.bitwise_not(ocean)
     num_h, lbl_h, st_h, _ = cv2.connectedComponentsWithStats(inv)
     fh, fw = bgr.shape[:2]
     for lbl in range(1, num_h):
-        if st_h[lbl, cv2.CC_STAT_AREA] <= 25000:
+        if st_h[lbl, cv2.CC_STAT_AREA] <= 28000:
             x, y, bw, bh, _ = st_h[lbl]
             if x > 0 and y > 0 and x + bw < fw and y + bh < fh:
                 ocean[lbl_h == lbl] = 255
@@ -265,22 +289,30 @@ def detect_fish_shadows(
     max_y: int = 575,
     player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER,
 ) -> list[FishShadow]:
-    """Detect dark navy-indigo fish silhouettes & schools strictly inside open deep ocean.
+    """Detect dark navy-indigo fish silhouettes & schools across varying time-of-day lighting.
 
-    Physical & geometric invariants that eliminate shore/wave/coral shadows:
-    1. Open deep ocean strongly absorbs red (`R <= 10`, `H ~ 96..99`), while rendered fish
-       silhouettes carry a distinct navy-indigo tint (`H ~ 100..122`, local hue shift
-       `dH >= +3.0`, `R in [4, 34]`, `B - G >= 24`, green-channel drop `dG >= 22`).
-    2. Distance transform from ocean boundary (`>= 16 px`) and dry/wet sand (`>= 42 px`)
-       plus a 24-point surrounding ocean enclosure check (`>= 65%`) reject shoreline
-       drop-off shadows and breaking-wave troughs.
+    Lighting-adaptive invariants that work from bright noon and warm sunset to dark night
+    while rejecting shore/wave/coral shadows and moonlight reflections:
+    1. Relative local green-channel contrast (`dG / bg_G >= 0.18`) and relative luminance drop
+       (`V <= bg_V - 7`) rather than fixed brightness ceilings, paired with the fish shader's
+       navy-indigo hue shift (`dH = H - bg_H >= +3.2`, stricter `>= +4.2` near the drop-off).
+    2. Distance transform from ocean boundary (`>= 8 px`) and dry/wet sand (`>= 46 px`) plus
+       a 24-point surrounding ocean enclosure check (`>= 50%`) capture nearshore fish schools
+       in bright turquoise water while rejecting wet-sand troughs and coral-edge caustics.
     """
     h, w = bgr.shape[:2]
     ocean = segment_open_ocean(bgr) if ocean_mask is None else ocean_mask
     hud = build_hud_mask(h, w)
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
 
-    sand_like = ((hsv[:, :, 1] <= 80) & (hsv[:, :, 2] <= 190)).astype(np.uint8) * 255
+    b = bgr[:, :, 0].astype(np.float32)
+    g = bgr[:, :, 1].astype(np.float32)
+    r = bgr[:, :, 2].astype(np.float32)
+    hh = hsv[:, :, 0].astype(np.float32)
+    ss = hsv[:, :, 1].astype(np.float32)
+    vv = hsv[:, :, 2].astype(np.float32)
+
+    sand_like = ((ss <= 85.0) & (vv <= 220.0)).astype(np.uint8) * 255
     sand_like = cv2.morphologyEx(
         sand_like, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     )
@@ -288,31 +320,31 @@ def detect_fish_shadows(
     dist_from_shore = cv2.distanceTransform(ocean, cv2.DIST_L2, 5)
     dist_from_sand = cv2.distanceTransform(cv2.bitwise_not(sand_like), cv2.DIST_L2, 5)
 
-    search = (dist_from_shore >= 16.0) & (dist_from_sand >= 42.0) & (hud == 0)
+    search = (dist_from_shore >= 8.0) & (dist_from_sand >= 46.0) & (hud == 0)
     search[:105, :] = False
     if max_y < h:
         search[max_y:, :] = False
 
-    b = bgr[:, :, 0].astype(np.float32)
-    g = bgr[:, :, 1].astype(np.float32)
-    r = bgr[:, :, 2].astype(np.float32)
-    hh = hsv[:, :, 0].astype(np.float32)
-    vv = hsv[:, :, 2].astype(np.float32)
-
-    # Local smooth deep-water baseline for G and H (ignoring white foam/reticle and fish).
+    # Adaptive local water baseline covering dark night through bright sunlit/moonlit turquoise water.
+    r_ratio = r / np.maximum(b, 1.0)
     w_f = (
         (ocean > 0)
-        & (vv >= 85.0)
-        & (vv <= 150.0)
-        & (r <= 10.0)
-        & (hh >= 93.0)
-        & (hh <= 102.0)
+        & (vv >= 28.0)
+        & (vv <= 220.0)
+        & (r_ratio <= 0.20)
+        & (hh >= 89.0)
+        & (hh <= 116.0)
     ).astype(np.float32)
     den = cv2.GaussianBlur(w_f, (0, 0), sigmaX=30.0, sigmaY=30.0)
     bg_g = np.where(
         den > 0.05,
         cv2.GaussianBlur(g * w_f, (0, 0), sigmaX=30.0, sigmaY=30.0) / np.maximum(den, 1e-4),
         g,
+    )
+    bg_v = np.where(
+        den > 0.05,
+        cv2.GaussianBlur(vv * w_f, (0, 0), sigmaX=30.0, sigmaY=30.0) / np.maximum(den, 1e-4),
+        vv,
     )
     bg_h = np.where(
         den > 0.05,
@@ -321,17 +353,21 @@ def detect_fish_shadows(
     )
 
     g_drop = bg_g - g
+    g_rel_drop = g_drop / np.maximum(bg_g, 1.0)
     h_shift = hh - bg_h
+    min_bg_diff = np.maximum(10.0, 0.17 * bg_v)
+
     fish_px = (
         search
-        & (g_drop >= 17.0)
+        & (g_drop >= 8.5)
+        & (g_rel_drop >= 0.17)
+        & (vv <= bg_v - 7.0)
         & (h_shift >= 2.2)
-        & (hh >= 100.0)
-        & (hh <= 122.0)
-        & (vv <= 116.0)
-        & ((b - g) >= 24.0)
-        & (r >= 4.0)
-        & (r <= 34.0)
+        & (hh >= 99.0)
+        & (hh <= 130.0)
+        & ((b - g) >= min_bg_diff)
+        & (r >= 2.0)
+        & (r_ratio <= 0.44)
     ).astype(np.uint8) * 255
 
     fish_px = cv2.morphologyEx(
@@ -360,13 +396,17 @@ def detect_fish_shadows(
         cx = x + float(np.mean(xs))
         cy = y + float(np.mean(ys))
         peak_dg = float(np.percentile(g_drop[y + ys, x + xs], 90))
+        peak_rel = float(np.percentile(g_rel_drop[y + ys, x + xs], 90))
         med_dh = float(np.median(h_shift[y + ys, x + xs]))
-        if peak_dg < 22.0 or med_dh < 3.0:
+        if peak_dg < 11.0 or peak_rel < 0.22 or med_dh < 3.2:
+            continue
+        shore_d = float(dist_from_shore[int(round(cy)), int(round(cx))])
+        if shore_d < 18.0 and med_dh < 4.2:
             continue
         pad_r = max(28, int(max(bw, bh) * 0.55) + 14)
         rxs = np.clip(np.round(cx + pad_r * ring_cos).astype(int), 0, w - 1)
         rys = np.clip(np.round(cy + pad_r * ring_sin).astype(int), 0, h - 1)
-        if float(np.mean(ocean[rys, rxs] > 0)) < 0.65:
+        if float(np.mean(ocean[rys, rxs] > 0)) < 0.50:
             continue
         dist = float(np.hypot(cx - px0, cy - py0))
         candidates.append(
@@ -413,7 +453,9 @@ def coastal_scene_motion(
         c_roi = curr[130:580, 180:1100]
 
     hsv = cv2.cvtColor(c_roi, cv2.COLOR_BGR2HSV)
-    solid = (hsv[:, :, 1] <= 95) & (hsv[:, :, 2] >= 35) & (hsv[:, :, 2] <= 215)
+    # Widened V range covers dark midnight boulders/piers through bright sunlit dry sand
+    # while still rejecting all blue/green water and breaking surf foam.
+    solid = (hsv[:, :, 1] <= 105) & (hsv[:, :, 2] >= 20) & (hsv[:, :, 2] <= 238)
     if ocean_side is None:
         solid[200:380, 380:540] = False
 
