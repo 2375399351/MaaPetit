@@ -75,7 +75,7 @@ _HARVEST_IGNORE_SUBSTRINGS = (
 )
 
 
-def extract_catch_name(texts: Iterable[str]) -> str | None:
+def extract_catch_name(texts: Iterable[str], *, dialogue_only: bool = False) -> str | None:
     """Extract a clean fish/item name from catch dialogue or left-HUD gain toast OCR lines."""
     lines = [t.strip() for t in texts if isinstance(t, str) and t.strip()]
     if not lines:
@@ -91,7 +91,12 @@ def extract_catch_name(texts: Iterable[str]) -> str | None:
                 return candidate
 
     # 2. Parse short toast lines (e.g. `花鳉 ×1`, `获得 蓝鳍鱼`).
+    # For narrative dialogue bubbles (`dialogue_only=True`), require an explicit catch prefix
+    # so partial typing fragments like `哇` or `好大一条` are never mistaken for fish names.
     for raw in lines:
+        has_prefix = _LEADING_PREFIX_RE.search(raw) is not None
+        if dialogue_only and not has_prefix:
+            continue
         cleaned = _LEADING_PREFIX_RE.sub("", raw)
         cleaned = _TRAILING_QTY_RE.sub("", cleaned)
         cleaned = _NON_NAME_CHARS_RE.sub("", cleaned)
@@ -127,7 +132,7 @@ class FishingAction(CustomAction):
     ) -> str | None:
         if dialogue_frame is not None:
             d_hits = runtime.ocr(roi=DIALOGUE_TEXT_ROI, frame=dialogue_frame)
-            name = extract_catch_name(h.text for h in d_hits)
+            name = extract_catch_name((h.text for h in d_hits), dialogue_only=True)
             if name:
                 counts[name] += 1
                 return name
@@ -138,6 +143,41 @@ class FishingAction(CustomAction):
             counts[name] += 1
             return name
         return None
+
+    @staticmethod
+    def _is_zero_hunger(food_vision: FoodVision, frame) -> bool:
+        if not food_vision.ready:
+            return False
+        st = food_vision.inspect(frame)
+        return st.hud_visible and st.hunger_zero
+
+    @classmethod
+    def _try_fallback_eat(
+        cls,
+        runtime: Runtime,
+        food_vision: FoodVision,
+        ref_frame,
+        *,
+        auto_eat: bool,
+        exhausted_recoveries: int,
+        reason: str,
+    ) -> tuple[bool, bool, int]:
+        """Attempt one fallback `[Z]` eat after a stamina toast.
+
+        Returns `(should_continue, ate_succeeded, next_exhausted_recoveries)`.
+        """
+        if not auto_eat or exhausted_recoveries >= MAX_EAT_ATTEMPTS:
+            runtime.log(f"{reason}，自动钓鱼安全停止。")
+            return (False, False, exhausted_recoveries)
+        st_now = food_vision.inspect(ref_frame) if food_vision.ready else None
+        if st_now is not None and st_now.hud_visible and not st_now.food_configured:
+            runtime.log("检测到角色没有力气且快捷栏未配置食物，自动钓鱼安全停止。")
+            return (False, False, exhausted_recoveries)
+        next_recoveries = exhausted_recoveries + 1
+        runtime.press_key(VK_Z, post_delay=1.45)
+        after_eat = runtime.capture()
+        ate_ok = not cls._is_zero_hunger(food_vision, after_eat)
+        return (True, ate_ok, next_recoveries)
 
     def run(self, context, argv):
         runtime = Runtime(context)
@@ -194,11 +234,11 @@ class FishingAction(CustomAction):
                 # Pre-cast zero-hunger check via FoodVision: auto-eat if configured, else stop safely.
                 if food_vision.ready:
                     food_st = food_vision.inspect(pre_frame)
-                    if food_st.hunger_zero:
+                    if food_st.hud_visible and food_st.hunger_zero:
                         if not auto_eat:
                             runtime.log("检测到饥饿值为 0 且未开启自动吃食物，无法使用鱼竿，自动钓鱼安全停止。")
                             break
-                        if food_st.hud_visible and not food_st.food_configured:
+                        if not food_st.food_configured:
                             runtime.log("检测到饥饿值为 0，但快捷栏未配置食物，自动钓鱼安全停止。")
                             break
                         if food_st.should_eat:
@@ -209,7 +249,7 @@ class FishingAction(CustomAction):
                                 runtime.press_key(VK_Z, post_delay=1.45)
                                 after_eat = runtime.capture()
                                 pre_frame = after_eat
-                                if not food_vision.inspect(after_eat).hunger_zero:
+                                if not self._is_zero_hunger(food_vision, after_eat):
                                     eats += 1
                                     ate_ok = True
                                     runtime.log(f"检测到饥饿值为 0，已自动按 Z 吃食物（累计 {eats} 次）。", detail=True)
@@ -223,14 +263,20 @@ class FishingAction(CustomAction):
                 already_cast = vision.tool_tab_ready and not vision.is_tool_visible(pre_frame, runtime, allow_ocr=True)
                 if already_cast:
                     if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=pre_frame) is not None:
-                        if auto_eat and exhausted_recoveries < MAX_EAT_ATTEMPTS:
-                            exhausted_recoveries += 1
-                            runtime.press_key(VK_Z, post_delay=1.45)
+                        cont, ate_ok, exhausted_recoveries = self._try_fallback_eat(
+                            runtime,
+                            food_vision,
+                            pre_frame,
+                            auto_eat=auto_eat,
+                            exhausted_recoveries=exhausted_recoveries,
+                            reason="检测到角色没有力气无法使用鱼竿",
+                        )
+                        if not cont:
+                            break
+                        if ate_ok:
                             eats += 1
-                            runtime.log(f"检测到「没有力气」提示，已尝试按 Z 补充食物（累计 {eats} 次）。", detail=True)
-                            continue
-                        runtime.log("检测到角色没有力气无法使用鱼竿，自动钓鱼安全停止。")
-                        break
+                            runtime.log(f"检测到「没有力气」提示，已按 Z 补充食物（累计 {eats} 次）。", detail=True)
+                        continue
                     runtime.log(f"第 {idx} 竿检测到已处于抛竿状态，直接等待咬钩。", detail=True)
                     casts += 1
                 else:
@@ -266,18 +312,20 @@ class FishingAction(CustomAction):
                             exhausted_toast = True
 
                     if exhausted_toast:
-                        if auto_eat and exhausted_recoveries < MAX_EAT_ATTEMPTS:
-                            st_now = food_vision.inspect(check_frame) if food_vision.ready else None
-                            if st_now is not None and st_now.hud_visible and not st_now.food_configured:
-                                runtime.log("检测到角色没有力气且快捷栏未配置食物，自动钓鱼安全停止。")
-                                break
-                            exhausted_recoveries += 1
-                            runtime.press_key(VK_Z, post_delay=1.45)
+                        cont, ate_ok, exhausted_recoveries = self._try_fallback_eat(
+                            runtime,
+                            food_vision,
+                            check_frame,
+                            auto_eat=auto_eat,
+                            exhausted_recoveries=exhausted_recoveries,
+                            reason="检测到角色没有力气无法继续抛竿",
+                        )
+                        if not cont:
+                            break
+                        if ate_ok:
                             eats += 1
                             runtime.log(f"抛竿时检测到「没有力气」提示，已按 Z 补充食物（累计 {eats} 次）。", detail=True)
-                            continue
-                        runtime.log("检测到角色没有力气无法继续抛竿，自动钓鱼安全停止。")
-                        break
+                        continue
 
                     if not cast_confirmed:
                         if runtime.find_text(REJECT_CAST_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame) is not None:
@@ -319,7 +367,7 @@ class FishingAction(CustomAction):
                             if tab_return_streak >= 3:
                                 cast_cancelled = True
                                 if (
-                                    (food_vision.ready and food_vision.inspect(frame).hunger_zero)
+                                    self._is_zero_hunger(food_vision, frame)
                                     or runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame) is not None
                                 ):
                                     cancelled_by_stamina = True
@@ -335,18 +383,20 @@ class FishingAction(CustomAction):
                 if cast_cancelled:
                     if cancelled_by_stamina:
                         casts = max(0, casts - 1)
-                        if auto_eat and exhausted_recoveries < MAX_EAT_ATTEMPTS:
-                            st_now = food_vision.inspect(frame) if food_vision.ready else None
-                            if st_now is not None and st_now.hud_visible and not st_now.food_configured:
-                                runtime.log("检测到饥饿值为 0 且快捷栏未配置食物，自动钓鱼安全停止。")
-                                break
-                            exhausted_recoveries += 1
-                            runtime.press_key(VK_Z, post_delay=1.45)
+                        cont, ate_ok, exhausted_recoveries = self._try_fallback_eat(
+                            runtime,
+                            food_vision,
+                            frame,
+                            auto_eat=auto_eat,
+                            exhausted_recoveries=exhausted_recoveries,
+                            reason="检测到角色没有力气无法抛竿",
+                        )
+                        if not cont:
+                            break
+                        if ate_ok:
                             eats += 1
                             runtime.log(f"检测到零体力空挥中断，已按 Z 补充食物（累计 {eats} 次）。", detail=True)
-                            continue
-                        runtime.log("检测到角色没有力气无法抛竿，自动钓鱼安全停止。")
-                        break
+                        continue
                     runtime.log(f"第 {idx} 竿状态回到主界面，准备下一竿。", detail=True)
                     runtime.sleep(0.5)
                     continue
