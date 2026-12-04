@@ -62,10 +62,12 @@ BAZAAR_CARDS_ROI = (160, 320, 960, 330)
 BAZAAR_TAB_DAILY = (145, 215)
 
 FOOTPRINTS_HEADER_ROI = (30, 15, 220, 75)
-FOOTPRINTS_SIDEBAR_ROI = (40, 80, 105, 620)
-FOOTPRINTS_CARDS_ROI = (140, 140, 1080, 560)
-FOOTPRINTS_JUMP_BTN_ROI = (1130, 590, 120, 115)
-FOOTPRINTS_JUMP_BTN_PT = (1191, 650)
+FOOTPRINTS_SIDEBAR_ROI = (40, 68, 105, 632)
+FOOTPRINTS_CARDS_ROI = (140, 100, 1030, 610)
+FOOTPRINTS_JUMP_UP_ROI = (1135, 145, 115, 105)
+FOOTPRINTS_JUMP_UP_PT = (1191, 191)
+FOOTPRINTS_JUMP_DOWN_ROI = (1135, 590, 115, 115)
+FOOTPRINTS_JUMP_DOWN_PT = (1191, 650)
 
 PHONE_SETTINGS_FALLBACK = (163, 615)
 SETTINGS_HEADER_ROI = (40, 15, 200, 85)
@@ -451,11 +453,19 @@ def _find_gift_badges(frame: np.ndarray, tpl: np.ndarray | None, roi: tuple[int,
     return deduped
 
 
-def _has_footprint_jump_btn(frame: np.ndarray) -> bool:
-    rx, ry, rw, rh = FOOTPRINTS_JUMP_BTN_ROI
+def _has_orange_jump_btn(frame: np.ndarray, roi: tuple[int, int, int, int]) -> bool:
+    rx, ry, rw, rh = roi
     hsv = cv2.cvtColor(frame[ry : ry + rh, rx : rx + rw], cv2.COLOR_BGR2HSV)
     mask = cv2.inRange(hsv, np.array([3, 150, 180], dtype=np.uint8), np.array([16, 255, 255], dtype=np.uint8))
     return int(cv2.countNonZero(mask)) >= 220
+
+
+def _frame_changed(prev: np.ndarray | None, curr: np.ndarray, roi: tuple[int, int, int, int]) -> bool:
+    if prev is None or prev.shape != curr.shape:
+        return True
+    rx, ry, rw, rh = roi
+    diff = cv2.absdiff(prev[ry : ry + rh, rx : rx + rw], curr[ry : ry + rh, rx : rx + rw])
+    return float(np.mean(diff)) > 2.5
 
 
 @agent_action("maapetit.claim_footprints")
@@ -482,10 +492,13 @@ class ClaimFootprintsAction(CustomAction):
 
         claimed = 0
         consecutive_jumps = 0
-        last_badge: tuple[int, int] | None = None
-        same_badge_tries = 0
+        scroll_steps = 0
+        just_scrolled = False
+        last_jump_frame: np.ndarray | None = None
+        last_scroll_frame: np.ndarray | None = None
+        tried_badges: list[tuple[int, int]] = []
 
-        for _ in range(24):
+        for _ in range(40):
             if runtime.stopped:
                 return False
             frame = runtime.capture()
@@ -497,39 +510,69 @@ class ClaimFootprintsAction(CustomAction):
                 _dismiss_reward_popup(runtime, ("足迹手册",), FOOTPRINTS_HEADER_ROI)
                 claimed += 1
                 consecutive_jumps = 0
-                same_badge_tries = 0
+                scroll_steps = 0
+                just_scrolled = False
+                last_jump_frame = None
+                last_scroll_frame = None
+                tried_badges.clear()
                 continue
 
-            # 2. Primary navigation: click bottom-right floating orange gift button to jump directly to claimable page.
-            if _has_footprint_jump_btn(frame) and consecutive_jumps < 4:
-                runtime.click(FOOTPRINTS_JUMP_BTN_PT[0], FOOTPRINTS_JUMP_BTN_PT[1], post_delay=0.75)
+            # 2. Primary navigation: click right-side floating orange gift jump button (up or down).
+            # If we just scrolled down and overshot a partially-clipped card, the upper-right prompt
+            # appears immediately — click it first so nothing is missed.
+            has_up = _has_orange_jump_btn(frame, FOOTPRINTS_JUMP_UP_ROI)
+            has_down = _has_orange_jump_btn(frame, FOOTPRINTS_JUMP_DOWN_ROI)
+            jump_stalled = last_jump_frame is not None and not _frame_changed(
+                last_jump_frame, frame, FOOTPRINTS_CARDS_ROI
+            )
+            if (has_up or has_down) and consecutive_jumps < 5 and not jump_stalled:
+                if just_scrolled and has_up:
+                    pt = FOOTPRINTS_JUMP_UP_PT
+                elif has_down:
+                    pt = FOOTPRINTS_JUMP_DOWN_PT
+                else:
+                    pt = FOOTPRINTS_JUMP_UP_PT
+                last_jump_frame = frame
+                runtime.click(pt[0], pt[1], post_delay=0.75)
                 consecutive_jumps += 1
+                just_scrolled = False
+                scroll_steps = 0
+                last_scroll_frame = None
                 continue
 
-            # 3. Fallback: click any remaining sidebar category/sub-category carrying an orange gift badge.
             badges = _find_gift_badges(frame, badge_tpl, FOOTPRINTS_SIDEBAR_ROI)
-            if not badges:
+            if not badges and not (has_up or has_down):
                 break
 
-            bx, by = badges[0]
-            if last_badge is not None and abs(bx - last_badge[0]) <= 12 and abs(by - last_badge[1]) <= 12:
-                same_badge_tries += 1
-                if same_badge_tries == 1:
-                    runtime.swipe(640, 560, 640, 260, duration_ms=350, post_delay=0.6)
-                    continue
-                if same_badge_tries >= 2:
-                    if len(badges) >= 2:
-                        bx, by = badges[1]
-                        same_badge_tries = 0
-                    else:
-                        break
-            else:
-                same_badge_tries = 0
+            # 3. Gentle downward scroll to bring partially-clipped claimable cards into view.
+            # If scrolling overshoots a card, step 2 catches the upper-right orange prompt next turn.
+            can_scroll = scroll_steps < 3 and _frame_changed(last_scroll_frame, frame, FOOTPRINTS_CARDS_ROI)
+            if can_scroll:
+                last_scroll_frame = frame
+                runtime.swipe(640, 520, 640, 280, duration_ms=350, post_delay=0.55)
+                scroll_steps += 1
+                just_scrolled = True
+                last_jump_frame = None
+                continue
 
-            last_badge = (bx, by)
+            # 4. Fallback: switch to the next sidebar category/sub-category carrying an orange gift badge.
+            next_badge: tuple[int, int] | None = None
+            for cand in badges:
+                if all(abs(cand[0] - tb[0]) > 14 or abs(cand[1] - tb[1]) > 14 for tb in tried_badges):
+                    next_badge = cand
+                    break
+            if next_badge is None:
+                break
+
+            bx, by = next_badge
+            tried_badges.append((bx, by))
             consecutive_jumps = 0
-            target_x = max(30, bx - 36)
-            target_y = min(690, by + 18)
+            scroll_steps = 0
+            just_scrolled = False
+            last_jump_frame = None
+            last_scroll_frame = None
+            target_x = max(30, bx - 32)
+            target_y = min(690, by + 20)
             runtime.click(target_x, target_y, post_delay=0.75)
 
         _return_to_main_hud(runtime)
