@@ -42,7 +42,6 @@ from coastal_vision import (
     detect_fish_shadows,
     detect_ocean_side,
     segment_open_ocean,
-    sky_visible_ratio,
 )
 from daily.exploration import DialogueDetector
 from daily.runtime import Runtime
@@ -502,6 +501,7 @@ class CoastalFishingAction(CustomAction):
         prev_motion_frame = None
         prev_motion_at = 0.0
         last_bag_check_at = 0.0
+        last_pitch_keep_at = task_time.monotonic()
         last_err_x = 0.0
 
         try:
@@ -554,16 +554,11 @@ class CoastalFishingAction(CustomAction):
                     walking = False
                     prev_motion_frame = None
 
-                # 4. Keep camera anchored at top-down pitch if game tilted it up.
-                if sky_visible_ratio(frame) >= 0.06:
-                    if walking:
-                        adapter._up(fwd_b)
-                        walking = False
-                    self._pitch_to_top_down(runtime, adapter, steps=4, dy_step=180)
-                    prev_motion_frame = None
-                    continue
+                # 4. Non-blocking periodic downward pitch keep-down (never stops walking or loops on bright surf foam).
+                if now - last_pitch_keep_at >= 6.0:
+                    relative_camera(runtime.controller, 0, 120)
+                    last_pitch_keep_at = now
 
-                now = task_time.monotonic()
                 ocean = segment_open_ocean(frame)
 
                 # 5. Scan open ocean for castable fish shadows.
