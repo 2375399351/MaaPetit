@@ -28,16 +28,15 @@ Workflow:
 from __future__ import annotations
 
 from collections import Counter
-import math
 
 from maa.custom_action import CustomAction
 
 from client_config import parse_custom_param
 from coastal_vision import (
     COAST_RED_LINE_ROI,
-    CastReticle,
     CoastalVision,
     FishShadow,
+    aim_and_cast_reticle,
     analyze_coastline,
     coastal_scene_motion,
     detect_fish_shadows,
@@ -60,22 +59,11 @@ from fishing_vision import (
     extract_catch_name,
     format_harvest_summary,
     run_reel_loop,
-    set_left_hold as _set_left_hold,
 )
 from food_vision import FoodVision, VK_Z
 from navigation.controller import ForegroundInput, relative_camera
 from registration import agent_action
 from task_control import task_time
-
-
-_MICRO_SWEEP_OFFSETS: tuple[tuple[int, int], ...] = (
-    (36, 0),
-    (0, -32),
-    (-36, 0),
-    (0, 32),
-    (52, -26),
-    (-52, 26),
-)
 
 
 @agent_action("maapetit.coastal_fishing")
@@ -233,170 +221,6 @@ class CoastalFishingAction(CustomAction):
         relative_camera(runtime.controller, -yaw_dx, 0)
         runtime.sleep(0.08)
         return (None, 0)
-
-    def _aim_and_cast(
-        self,
-        runtime: Runtime,
-        adapter: ForegroundInput,
-        coastal: CoastalVision,
-        fishing_vision: FishingVision,
-        initial_target: FishShadow,
-        ocean_side: str,
-    ) -> tuple[str, object]:
-        """Hold LMB and servo the cast reticle onto the fish until solid HIT, then release.
-
-        Returns `(status, frame)` where status is one of:
-        - `"cast"`      : solid hit released (or cast active) -> hand off to bite/reel.
-        - `"cancelled"` : fish unreachable / timed out -> safely cancelled without waiting.
-        - `"stamina"`   : exhausted toast seen during cast attempt.
-        - `"stopped"`   : user stopped the task.
-        """
-        adapter.release()
-        adapter.check()
-
-        target_x, target_y = initial_target.cx, initial_target.cy
-        gain_x = 0.72
-        gain_y = 0.72
-        prev_ret: CastReticle | None = None
-        prev_move: tuple[int, int] | None = None
-        clamped_streak = 0
-        missing_ret_streak = 0
-        on_target_miss_steps = 0
-        hit_cast = False
-        last_frame = runtime.capture()
-
-        _set_left_hold(adapter, True, allow_background=False)
-        try:
-            runtime.sleep(0.20)
-            aim_deadline = task_time.monotonic() + 3.4
-
-            while task_time.monotonic() < aim_deadline and not runtime.stopped:
-                adapter.check()
-                frame = runtime.capture()
-                last_frame = frame
-
-                if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame) is not None:
-                    return ("stamina", frame)
-
-                ret = coastal.detect_cast_reticle(frame)
-                if ret is None:
-                    missing_ret_streak += 1
-                    if missing_ret_streak >= 6:
-                        runtime.log("按住抛竿后未识别到抛竿落点指示器，取消本次瞄准。", detail=True)
-                        break
-                    runtime.sleep(0.08)
-                    continue
-                missing_ret_streak = 0
-
-                # Instant lock-on: solid glowing ring confirmed -> release immediately to cast!
-                if ret.state == "hit":
-                    hit_cast = True
-                    runtime.log(
-                        f"抛竿点命中鱼影（solid cov={ret.coverage:.2f}, tr={ret.transitions}），立即松手抛竿。",
-                        detail=True,
-                    )
-                    break
-
-                # Self-calibrate mouse-delta -> screen-pixel gain and detect max cast-radius clamping.
-                if prev_ret is not None and prev_move is not None:
-                    sent_dx, sent_dy = prev_move
-                    drx = ret.cx - prev_ret.cx
-                    dry = ret.cy - prev_ret.cy
-                    if abs(sent_dx) >= 24 and abs(drx) >= 8:
-                        obs_gx = float(sent_dx) / float(drx)
-                        if 0.20 <= obs_gx <= 2.6:
-                            gain_x = 0.65 * gain_x + 0.35 * obs_gx
-                    if abs(sent_dy) >= 24 and abs(dry) >= 8:
-                        obs_gy = float(sent_dy) / float(dry)
-                        if 0.20 <= obs_gy <= 2.6:
-                            gain_y = 0.65 * gain_y + 0.35 * obs_gy
-
-                    if math.hypot(sent_dx, sent_dy) >= 35.0 and math.hypot(drx, dry) < 6.5:
-                        clamped_streak += 1
-                    else:
-                        clamped_streak = 0
-                    if clamped_streak >= 3:
-                        runtime.log("抛竿落点已达最大抛竿半径仍未命中目标鱼影，放弃该目标继续巡逻。", detail=True)
-                        break
-
-                # Refresh fish position while camera stays static during held aim.
-                ocean = segment_open_ocean(frame)
-                fishes = detect_fish_shadows(frame, ocean_mask=ocean)
-                if fishes:
-                    nearest = min(
-                        fishes,
-                        key=lambda f: math.hypot(f.cx - target_x, f.cy - target_y),
-                    )
-                    if math.hypot(nearest.cx - target_x, nearest.cy - target_y) <= 180.0:
-                        target_x, target_y = nearest.cx, nearest.cy
-                    elif ret.state == "red":
-                        # If currently on land and original fish swam away, switch to closest live fish.
-                        target_x, target_y = fishes[0].cx, fishes[0].cy
-
-                ex = target_x - ret.cx
-                ey = target_y - ret.cy
-                dist = math.hypot(ex, ey)
-
-                if dist <= 34.0 and ret.state == "miss":
-                    # Reticle is already over the candidate yet stayed dashed (not solid).
-                    # Probe two small offsets for a swimming fish; if still dashed, it's not a real fish.
-                    on_target_miss_steps += 1
-                    if on_target_miss_steps >= 3:
-                        runtime.log(
-                            "抛竿落点已移至目标处但虚线未变实线，判定并非真鱼影，取消抛竿继续巡逻。",
-                            detail=True,
-                        )
-                        break
-                    off_x, off_y = _MICRO_SWEEP_OFFSETS[(on_target_miss_steps - 1) % len(_MICRO_SWEEP_OFFSETS)]
-                    dx = int(max(-110, min(110, round(off_x * gain_x))))
-                    dy = int(max(-90, min(90, round(off_y * gain_y))))
-                else:
-                    scale_boost = 1.15 if ret.state == "red" else 0.90
-                    dx = int(max(-220, min(220, round(ex * gain_x * scale_boost))))
-                    dy = int(max(-180, min(180, round(ey * gain_y * scale_boost))))
-                    if dx == 0 and abs(ex) >= 6.0:
-                        dx = 12 if ex > 0 else -12
-                    if dy == 0 and abs(ey) >= 6.0:
-                        dy = 12 if ey > 0 else -12
-
-                prev_ret = ret
-                prev_move = (dx, dy)
-                relative_camera(runtime.controller, dx, dy)
-                runtime.sleep(0.085)
-
-            if runtime.stopped:
-                return ("stopped", last_frame)
-
-            # Cleanly abort unreachable casts by dragging reticle onto dry land (RED) before release.
-            if not hit_cast:
-                land_dir = 1 if ocean_side == "left" else -1
-                for _ in range(3):
-                    if runtime.stopped:
-                        return ("stopped", last_frame)
-                    relative_camera(runtime.controller, land_dir * 260, 0)
-                    runtime.sleep(0.08)
-                    chk = runtime.capture()
-                    last_frame = chk
-                    r_chk = coastal.detect_cast_reticle(chk)
-                    if r_chk is not None and r_chk.state == "red":
-                        break
-        finally:
-            _set_left_hold(adapter, False, allow_background=False)
-
-        if runtime.stopped:
-            return ("stopped", last_frame)
-
-        if not hit_cast:
-            # If abort happened on a wide coral flat (no dry land), retract immediately if line cast.
-            runtime.sleep(0.45)
-            chk = runtime.capture()
-            if fishing_vision.tool_tab_ready and not fishing_vision.is_tool_visible(chk):
-                adapter.click_mouse(0, seconds=0.08)
-                runtime.sleep(0.75)
-                chk = runtime.capture()
-            return ("cancelled", chk)
-
-        return ("cast", last_frame)
 
     def _finish_cast_and_reel(
         self,
@@ -677,6 +501,7 @@ class CoastalFishingAction(CustomAction):
         skip_fish_until = 0.0
         prev_motion_frame = None
         prev_motion_at = 0.0
+        last_bag_check_at = 0.0
         last_err_x = 0.0
 
         try:
@@ -700,11 +525,14 @@ class CoastalFishingAction(CustomAction):
 
                 adapter.check()
                 frame = runtime.capture()
+                now = task_time.monotonic()
 
-                # 1. Bag full / rod durability stop guard.
-                if runtime.find_text(BAG_FULL_KEYWORDS, frame=frame) is not None:
-                    runtime.log("检测到背包已满或钓具状态提示，海岸巡逻钓鱼安全停止。")
-                    break
+                # 1. Periodic bag full / rod durability stop guard (avoid running OCR on every walk tick).
+                if now - last_bag_check_at >= 3.0:
+                    last_bag_check_at = now
+                    if runtime.find_text(BAG_FULL_KEYWORDS, frame=frame) is not None:
+                        runtime.log("检测到背包已满或钓具状态提示，海岸巡逻钓鱼安全停止。")
+                        break
 
                 # 2. Dismiss lingering catch/dialogue bubble.
                 if detector.detect(frame) is not None:
@@ -772,14 +600,16 @@ class CoastalFishingAction(CustomAction):
                                 f"多视角确认鱼影（位置 {int(best_fish.cx)},{int(best_fish.cy)}，面积 {best_fish.area_px}），开始闭环瞄准抛竿。",
                                 detail=True,
                             )
-                            aim_status, aim_frame = self._aim_and_cast(
+                            aim_status, aim_frame = aim_and_cast_reticle(
                                 runtime,
                                 adapter,
                                 coastal_vision,
                                 fishing_vision,
-                                best_fish,
-                                ocean_side,
+                                mode="strict",
+                                initial_target=best_fish,
+                                ocean_side=ocean_side,
                             )
+                            last_bag_check_at = 0.0
                             prev_motion_frame = None
                             stall_ticks = 0
                             lost_coast_ticks = 0

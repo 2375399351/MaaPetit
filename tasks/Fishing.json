@@ -93,6 +93,36 @@
         }
       ]
     },
+    "Fishing_AutoAim": {
+      "type": "switch",
+      "label": "抛竿自动瞄准鱼影",
+      "description": "按住抛竿后自动追踪可见鱼影或扫查水面，待抛竿落点由虚线变为实线命中时立即松手，防止定点抛偏或抛到岸上。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "MaaPetit_Fishing": {
+              "custom_action_param": {
+                "auto_aim": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（固定时长抛竿）",
+          "pipeline_override": {
+            "MaaPetit_Fishing": {
+              "custom_action_param": {
+                "auto_aim": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Fishing_AutoEat": {
       "type": "switch",
       "label": "饥饿值为 0 时自动吃食物",
@@ -301,6 +331,7 @@
       "option": [
         "Fishing_MaxCasts",
         "Fishing_CastHold",
+        "Fishing_AutoAim",
         "Fishing_AutoEat",
         "Fishing_RecordHarvest"
       ]

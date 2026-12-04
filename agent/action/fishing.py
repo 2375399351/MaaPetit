@@ -25,6 +25,7 @@ from collections import Counter
 from maa.custom_action import CustomAction
 
 from client_config import parse_custom_param
+from coastal_vision import CoastalVision, aim_and_cast_reticle
 from daily.exploration import DialogueDetector
 from daily.runtime import Runtime
 from fishing_vision import (
@@ -110,6 +111,7 @@ class FishingAction(CustomAction):
     def run(self, context, argv):
         runtime = Runtime(context)
         vision = FishingVision()
+        coastal_vision = CoastalVision()
         detector = DialogueDetector()
         food_vision = FoodVision()
         adapter = runtime._foreground_input()
@@ -120,15 +122,18 @@ class FishingAction(CustomAction):
         bite_timeout = max(8.0, min(40.0, float(params.get("bite_timeout", 18.0))))
         reel_timeout = max(15.0, min(60.0, float(params.get("reel_timeout", 45.0))))
         auto_eat = bool(params.get("auto_eat", True))
+        auto_aim = bool(params.get("auto_aim", True))
         record_harvest = bool(params.get("record_harvest", True))
 
         if not vision.bite_ready:
             runtime.log("缺少咬钩图标模板 resource/image/fishing/bite_icon.png，无法启动自动钓鱼。")
             return False
 
+        aim_enabled = auto_aim and coastal_vision.reticle_ready
+        aim_note = " + 抛竿落点自动瞄准鱼影" if aim_enabled else ""
         eat_note = " + 零饥饿自动吃食物" if (auto_eat and food_vision.ready) else ""
         runtime.log(
-            f"开始定点自动钓鱼（计划 {max_casts} 竿，抛竿蓄力 {cast_hold:.2f}s，咬钩图标 + 红线防断线{eat_note}）……"
+            f"开始定点自动钓鱼（计划 {max_casts} 竿，抛竿蓄力 {cast_hold:.2f}s{aim_note}，咬钩图标 + 红线防断线{eat_note}）……"
         )
         casts = 0
         catches = 0
@@ -208,12 +213,39 @@ class FishingAction(CustomAction):
                     runtime.log(f"第 {idx} 竿检测到已处于抛竿状态，直接等待咬钩。", detail=True)
                     casts += 1
                 else:
-                    adapter.check()
-                    _set_left_hold(adapter, True)
-                    try:
-                        adapter.wait(cast_hold, restore=False)
-                    finally:
-                        _set_left_hold(adapter, False)
+                    if aim_enabled:
+                        aim_status, aim_frame = aim_and_cast_reticle(
+                            runtime,
+                            adapter,
+                            coastal_vision,
+                            vision,
+                            mode="stationary",
+                            fallback_hold_s=cast_hold,
+                        )
+                        if aim_status == "stopped" or runtime.stopped:
+                            return False
+                        if aim_status == "stamina":
+                            cont, ate_ok, exhausted_recoveries = self._try_fallback_eat(
+                                runtime,
+                                food_vision,
+                                aim_frame,
+                                auto_eat=auto_eat,
+                                exhausted_recoveries=exhausted_recoveries,
+                                reason="检测到角色没有力气无法继续抛竿",
+                            )
+                            if not cont:
+                                break
+                            if ate_ok:
+                                eats += 1
+                                runtime.log(f"抛竿时检测到「没有力气」提示，已按 Z 补充食物（累计 {eats} 次）。", detail=True)
+                            continue
+                    else:
+                        adapter.check()
+                        _set_left_hold(adapter, True)
+                        try:
+                            adapter.wait(cast_hold, restore=False)
+                        finally:
+                            _set_left_hold(adapter, False)
 
                     # Wait briefly for cast animation to hide the Tab tool badge.
                     cast_confirm_deadline = task_time.monotonic() + 2.2
