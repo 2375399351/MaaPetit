@@ -485,9 +485,6 @@ class CoastalFishingAction(CustomAction):
         runtime.log(f"开始海岸巡逻自动钓鱼（{target_note}，最俯视循海岸线 + 落点闭环瞄准{eat_note}）……")
 
         fwd_b = adapter.bindings.get("forward")
-        left_b = adapter.bindings.get("left")
-        right_b = adapter.bindings.get("right")
-        jump_b = adapter.bindings.get("jump")
 
         casts = 0
         catches = 0
@@ -497,8 +494,7 @@ class CoastalFishingAction(CustomAction):
 
         walking = False
         stall_ticks = 0
-        sidestep_tried = False
-        free_walk_ticks = 0
+        anchor_warned = False
         lost_coast_ticks = 0
         fish_confirm_streak = 0
         skip_fish_until = 0.0
@@ -736,73 +732,54 @@ class CoastalFishingAction(CustomAction):
                     prev_motion_at = now
                     anchor_frame = frame
                     anchor_at = now
+                    anchor_warned = False
                     stall_ticks = 0
 
-                # 8. Dual-timescale stall detection:
-                #    - Short-term (0.40s) dry-shore diff catches dead stops quickly.
-                #    - Long-baseline (1.15s) anchor patch match catches boulder/pier traps
-                #      even when surf waves make the camera wiggle left/right.
-                #    - Only a clean long-baseline forward-progress check clears `sidestep_tried`,
-                #      so camera wiggle can never reset the stall counter into repeated sidesteps.
+                # 8. Dual-timescale stall detection (no inland sidestep that pushes deeper into cliff slopes):
+                #    - Short-term (0.40s) dry-shore diff catches dead stops (pier corners) in ~1.2s.
+                #    - Wide-window (1.45s) anchor patch match catches diagonal boulder sliding immediately
+                #      when textured obstacle remains on screen (`score >= 0.82`) or after one quick confirm.
                 trigger_turnaround = False
                 if anchor_frame is None:
                     anchor_frame = frame
                     anchor_at = now
-                elif now - anchor_at >= 1.15:
+                elif now - anchor_at >= (0.55 if anchor_warned else 1.45):
                     still_same, anc_score, anc_dy = anchor_still_stuck(anchor_frame, frame, ocean_side)
-                    anchor_frame = frame
-                    anchor_at = now
                     if still_same:
                         runtime.log(
-                            f"画面锚点未前进（相似度 {anc_score:.2f}, 纵向位移 {anc_dy}px），判定受阻。",
+                            f"画面锚点未前进（相似度 {anc_score:.2f}, 纵向位移 {anc_dy}px），触发掉头。",
                             detail=True,
                         )
-                        stall_ticks = 4 if sidestep_tried else max(stall_ticks + 2, 2)
-                        free_walk_ticks = 0
+                        if anc_score >= 0.82 or anchor_warned:
+                            trigger_turnaround = True
+                        else:
+                            anchor_warned = True
+                            anchor_at = now
                     else:
-                        # Confirmed real forward movement over 1.15s -> clear stall memory cleanly.
+                        anchor_frame = frame
+                        anchor_at = now
+                        anchor_warned = False
                         stall_ticks = 0
-                        sidestep_tried = False
-                        free_walk_ticks = 0
 
-                if prev_motion_frame is None:
-                    prev_motion_frame = frame
-                    prev_motion_at = now
-                elif now - prev_motion_at >= 0.40:
-                    motion = coastal_scene_motion(
-                        prev_motion_frame,
-                        frame,
-                        ocean_side=ocean_side,
-                        ocean_mask=ocean,
-                    )
-                    prev_motion_frame = frame
-                    prev_motion_at = now
-                    if motion < 2.6 or (not coast.has_ahead_coast and motion < 3.6):
-                        stall_ticks += 1
-                        free_walk_ticks = 0
-                    else:
-                        if not sidestep_tried and stall_ticks < 2:
+                if not trigger_turnaround:
+                    if prev_motion_frame is None:
+                        prev_motion_frame = frame
+                        prev_motion_at = now
+                    elif now - prev_motion_at >= 0.40:
+                        motion = coastal_scene_motion(
+                            prev_motion_frame,
+                            frame,
+                            ocean_side=ocean_side,
+                            ocean_mask=ocean,
+                        )
+                        prev_motion_frame = frame
+                        prev_motion_at = now
+                        if motion < 2.6 or (not coast.has_ahead_coast and motion < 3.6):
+                            stall_ticks += 1
+                        else:
                             stall_ticks = 0
-                        free_walk_ticks += 1
-
-                if stall_ticks == 2 and not sidestep_tried:
-                    # Minor obstacle / pebble: try one short inland sidestep + hop.
-                    sidestep_tried = True
-                    inland_b = right_b if ocean_side == "left" else left_b
-                    adapter._down(inland_b)
-                    try:
-                        adapter.wait(0.35, restore=False)
-                    finally:
-                        adapter._up(inland_b)
-                    adapter._down(jump_b)
-                    try:
-                        adapter.wait(0.06, restore=False)
-                    finally:
-                        adapter._up(jump_b)
-                    prev_motion_frame = None
-                    anchor_frame = None
-                elif stall_ticks >= 4:
-                    trigger_turnaround = True
+                        if stall_ticks >= 3:
+                            trigger_turnaround = True
 
                 if trigger_turnaround:
                     walking = False
@@ -811,8 +788,7 @@ class CoastalFishingAction(CustomAction):
                     )
                     turnarounds += 1
                     stall_ticks = 0
-                    sidestep_tried = False
-                    free_walk_ticks = 0
+                    anchor_warned = False
                     prev_motion_frame = None
                     anchor_frame = None
                     continue
