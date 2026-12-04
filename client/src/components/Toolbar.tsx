@@ -12,7 +12,13 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
-import { isControllerAllowed, isResourceAllowed, isTaskCompatible } from '@/stores/helpers';
+import {
+  isBackgroundModeEnabled,
+  isControllerAllowed,
+  isResourceAllowed,
+  isTaskBackgroundAllowed,
+  isTaskCompatible,
+} from '@/stores/helpers';
 import { maaService } from '@/services/maaService';
 import { buildTaskOptionSummary } from '@/services/telemetryService';
 import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
@@ -195,6 +201,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     devMode,
     // MaaFramework 版本
     maaVersion,
+    globalOptionValues,
   } = useAppStore(
     useShallow((state) => ({
       // 直接派生当前实例（而非渲染时调用 getActiveInstance），保证实例切换或内容变化时重新渲染
@@ -227,6 +234,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       tcpCompatMode: state.tcpCompatMode,
       devMode: state.devMode,
       maaVersion: state.maaVersion,
+      globalOptionValues: state.globalOptionValues,
     })),
   );
 
@@ -275,15 +283,19 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     (c) => c.name === currentControllerName,
   );
 
-  // 全选状态仅考虑兼容当前控制器/资源的任务
+  // 全选状态仅考虑兼容当前控制器/资源及运行模式的任务
+  const isBackgroundMode = isBackgroundModeEnabled(globalOptionValues, projectInterface);
   const allEnabled = useMemo(() => {
     if (tasks.length === 0) return false;
     const compatibleTasks = tasks.filter((t) => {
       const taskDef = projectInterface?.task.find((td) => td.name === t.taskName);
-      return isTaskCompatible(taskDef, currentControllerName, currentResourceName);
+      return (
+        isTaskCompatible(taskDef, currentControllerName, currentResourceName) &&
+        isTaskBackgroundAllowed(t.taskName, isBackgroundMode)
+      );
     });
     return compatibleTasks.length > 0 && compatibleTasks.every((t) => t.enabled);
-  }, [tasks, projectInterface, currentControllerName, currentResourceName]);
+  }, [tasks, projectInterface, currentControllerName, currentResourceName, isBackgroundMode]);
 
   // 只要有启用的任务就可以运行（连接和资源加载会在 startTasksForInstance 中自动处理）
   const canRun = tasks.some(isTaskSelectedForRun);
@@ -401,10 +413,17 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       const controllerName = selectedController[targetId] || projectInterface?.controller[0]?.name;
       const resourceName = selectedResource[targetId] || projectInterface?.resource[0]?.name;
 
-      // 过滤掉不兼容当前控制器/资源的任务
+      // 过滤掉不兼容当前控制器/资源或当前运行模式的任务
+      const backgroundMode = isBackgroundModeEnabled(
+        useAppStore.getState().globalOptionValues,
+        projectInterface,
+      );
       const compatibleTasks = tasksToRun.filter((t) => {
         const taskDef = resolveCompatTaskDef(projectInterface, t.taskName);
-        return isTaskCompatible(taskDef, controllerName, resourceName);
+        return (
+          isTaskCompatible(taskDef, controllerName, resourceName) &&
+          isTaskBackgroundAllowed(t.taskName, backgroundMode)
+        );
       });
 
       // 如果有任务因不兼容被跳过，记录警告
@@ -425,16 +444,23 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             ? resolveI18nText(taskDef.label, translations)
             : task.taskName;
 
-          // 检查是控制器不兼容还是资源不兼容
+          // 检查是控制器不兼容、资源不兼容还是后台模式不支持
           const isControllerIncompatible = !isControllerAllowed(taskDef, controllerName, 'allow');
 
           const isResourceIncompatible = !isResourceAllowed(taskDef, resourceName, 'allow');
+
+          const isBackgroundIncompatible = !isTaskBackgroundAllowed(task.taskName, backgroundMode);
 
           if (isControllerIncompatible) {
             log.warn(`  - ${t('taskList.taskSkippedController', { taskName: taskLabel })}`);
           }
           if (isResourceIncompatible) {
             log.warn(`  - ${t('taskList.taskSkippedResource', { taskName: taskLabel })}`);
+          }
+          if (isBackgroundIncompatible) {
+            const msg = `「${taskLabel}」仅支持前台模式，已在后台模式下跳过`;
+            log.warn(`  - ${msg}`);
+            addLog(targetId, { type: 'warning', message: msg });
           }
         });
       }

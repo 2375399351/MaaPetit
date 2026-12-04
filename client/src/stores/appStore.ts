@@ -75,8 +75,10 @@ import {
   getCurrentControllerAndResource,
   initializeAllOptionValues,
   initializeNestedOptionsForChange,
+  isBackgroundModeEnabled,
   isControllerAllowed,
   isResourceAllowed,
+  isTaskBackgroundAllowed,
   isTaskCompatible,
   mapInstance,
   mapInstanceTasks,
@@ -842,14 +844,22 @@ export const useAppStore = create<AppState>()(
     selectAllTasks: (instanceId, enabled) =>
       set((state) => {
         const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
+        const backgroundMode = isBackgroundModeEnabled(
+          state.globalOptionValues,
+          state.projectInterface,
+        );
 
         return {
           instances: mapInstanceTasks(state.instances, instanceId, (tasks) =>
             tasks.map((t) => {
               if (!enabled) return { ...t, enabled: false, runOnce: false };
-              // 全选时不兼容的任务显式禁用
+              // 全选时不兼容（含后台模式下不支持）的任务显式禁用
               const taskDef = resolveCompatTaskDef(state.projectInterface, t.taskName);
-              if (!isTaskAvailable(taskDef, state.devMode) || !isTaskCompatible(taskDef, controllerName, resourceName)) {
+              if (
+                !isTaskAvailable(taskDef, state.devMode) ||
+                !isTaskCompatible(taskDef, controllerName, resourceName) ||
+                !isTaskBackgroundAllowed(t.taskName, backgroundMode)
+              ) {
                 return { ...t, enabled: false, runOnce: false };
               }
               return { ...t, enabled: true, runOnce: false };

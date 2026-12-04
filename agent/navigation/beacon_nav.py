@@ -11,6 +11,7 @@ Uses the game's built-in Map -> 寻找友邻 cyan bullseye beacon (`◎`):
 from __future__ import annotations
 
 from pathlib import Path
+import math
 import time as wall_time
 
 import cv2
@@ -33,8 +34,13 @@ MAP_TRACK_BTN_ROI = (990, 485, 270, 90)
 MAP_TRACK_BTN_FALLBACK = (1135, 527)
 MAP_CLOSE_PT = (1222, 40)
 
-BEACON_SEARCH_ROI = (20, 55, 1240, 590)  # Excludes top & bottom HUD strips.
+BEACON_SEARCH_ROI = (20, 40, 1240, 610)  # Covers steeply pitched-down/up cameras while excluding outer HUD strips.
 BEACON_THRESHOLD = 0.82
+BEACON_MIN_PATCH_STD = 32.0  # Real cyan bullseye has std ~70+; suppresses flat blue sky false positives.
+BEACON_PITCH_MIN_Y = 175
+BEACON_PITCH_MAX_Y = 310
+BEACON_PITCH_TARGET_Y = 235
+BEACON_BEHIND_Y = 555
 
 JUMP_PROMPT_ROI = (1170, 420, 100, 110)
 SPRINT_GLOW_ROI = (1205, 655, 43, 40)
@@ -82,6 +88,7 @@ def _match_template(
     *,
     threshold: float,
     mask: np.ndarray | None = None,
+    min_patch_std: float = 0.0,
 ) -> tuple[int, int, float] | None:
     if tpl is None:
         return None
@@ -94,12 +101,23 @@ def _match_template(
         res = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED, mask=mask)
     else:
         res = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
-    res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
-    _, max_val, _, max_loc = cv2.minMaxLoc(res)
-    score = float(max_val)
-    if score < threshold:
-        return None
-    return (rx + int(max_loc[0]) + tw // 2, ry + int(max_loc[1]) + th // 2, score)
+    # Masked TM_CCOEFF_NORMED can produce inf or >1.0 on uniform sky patches.
+    res = np.where(np.isfinite(res) & (res <= 1.01), res, 0.0)
+    for _ in range(4):
+        _, max_val, _, max_loc = cv2.minMaxLoc(res)
+        score = float(max_val)
+        if score < threshold:
+            return None
+        lx, ly = int(max_loc[0]), int(max_loc[1])
+        if min_patch_std > 0.0:
+            patch = crop[ly : ly + th, lx : lx + tw]
+            if float(np.std(patch)) < min_patch_std:
+                y0, y1 = max(0, ly - th // 2), min(res.shape[0], ly + th // 2 + 1)
+                x0, x1 = max(0, lx - tw // 2), min(res.shape[1], lx + tw // 2 + 1)
+                res[y0:y1, x0:x1] = 0.0
+                continue
+        return (rx + lx + tw // 2, ry + ly + th // 2, score)
+    return None
 
 
 def is_in_bazaar(runtime: Runtime, frame: np.ndarray | None = None) -> bool:
@@ -218,26 +236,64 @@ def _is_sprinting(frame: np.ndarray) -> bool:
     return float(np.mean(glow)) >= 0.08
 
 
+def _ocean_mask(bgr: np.ndarray) -> np.ndarray:
+    """Detect saturated ocean water while rejecting night grass and dark plaza tiles."""
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    return (
+        (hsv[:, :, 0] >= 94)
+        & (hsv[:, :, 0] <= 114)
+        & (hsv[:, :, 1] >= 145)
+        & (hsv[:, :, 2] >= 95)
+    )
+
+
 def _water_side_bias(frame: np.ndarray) -> int:
-    """Return +1 to flank right (water on left), -1 to flank left (water on right), or 0 if inland."""
-    hsv = cv2.cvtColor(frame[240:620, :], cv2.COLOR_BGR2HSV)
-    water = (hsv[:, :, 0] >= 85) & (hsv[:, :, 0] <= 112) & (hsv[:, :, 1] >= 85) & (hsv[:, :, 2] >= 75)
-    left_w = float(np.mean(water[:, 40:540]))
-    right_w = float(np.mean(water[:, 740:1240]))
-    if left_w - right_w >= 0.06:
+    """Return +1 to flank right (ocean on left), -1 to flank left (ocean on right), or 0 if inland."""
+    ocean = _ocean_mask(frame[220:560, :])
+    left_w = float(np.mean(ocean[:, 40:540]))
+    right_w = float(np.mean(ocean[:, 740:1240]))
+    if left_w - right_w >= 0.07:
         return 1
-    if right_w - left_w >= 0.06:
+    if right_w - left_w >= 0.07:
         return -1
     return 0
 
 
 def _scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:
-    """Measure environment scrolling speed while ignoring the player's own centered character animation."""
+    """Measure ground scrolling speed beside the character while ignoring ocean wave shimmer."""
     if prev is None or prev.shape != curr.shape:
         return 99.0
-    left_diff = cv2.absdiff(prev[180:540, 120:490], curr[180:540, 120:490])
-    right_diff = cv2.absdiff(prev[180:540, 790:1160], curr[180:540, 790:1160])
-    return 0.5 * (float(np.mean(left_diff)) + float(np.mean(right_diff)))
+    # Sample lower-left and lower-right ground strips (sand / grass / pier planks) outside the player sprite.
+    strips = (
+        (prev[440:640, 70:430], curr[440:640, 70:430]),
+        (prev[440:640, 850:1210], curr[440:640, 850:1210]),
+    )
+    scores: list[float] = []
+    for p_crop, c_crop in strips:
+        diff = cv2.absdiff(p_crop, c_crop).mean(axis=2)
+        non_ocean = ~_ocean_mask(c_crop)
+        if int(np.count_nonzero(non_ocean)) >= 2000:
+            scores.append(float(np.mean(diff[non_ocean])))
+        else:
+            scores.append(float(np.mean(diff)))
+    return float(sum(scores) / len(scores)) if scores else 99.0
+
+
+def _compute_pitch_dy(by: int, err_x: float, pitch_sign: int) -> int:
+    """Closed-loop vertical pitch adjustment keeping the beacon in a comfortable horizon band.
+
+    Standard non-inverted third-person PC camera (`pitch_sign = +1`):
+    - `dy < 0` (mouse up) tilts camera UP toward horizon -> beacon moves DOWN (`by` increases).
+    - `dy > 0` (mouse down) tilts camera DOWN toward ground -> beacon moves UP (`by` decreases).
+    """
+    if by < BEACON_PITCH_MIN_Y:
+        step = int(max(18, min(95, (BEACON_PITCH_TARGET_Y - by) * 0.44)))
+        return -step * pitch_sign
+    # Only pitch down when target is roughly ahead; side/rear beacons naturally sit lower on the HUD ellipse.
+    if BEACON_PITCH_MAX_Y < by <= BEACON_BEHIND_Y and abs(err_x) <= 210:
+        step = int(max(18, min(95, (by - BEACON_PITCH_TARGET_Y) * 0.42)))
+        return step * pitch_sign
+    return 0
 
 
 def _is_dialogue_open(frame: np.ndarray) -> bool:
@@ -267,6 +323,7 @@ class BeaconNavigator:
             BEACON_SEARCH_ROI,
             threshold=BEACON_THRESHOLD,
             mask=self._beacon_mask,
+            min_patch_std=BEACON_MIN_PATCH_STD,
         )
 
     def detect_target_interact(self, frame: np.ndarray, target_name: str) -> bool:
@@ -296,43 +353,71 @@ class BeaconNavigator:
         self,
         adapter: ForegroundInput,
         direction: int,
-        flank_s: float,
+        back_s: float,
+        arc_s: float,
         target_name: str,
+        *,
+        pitch_nudge_dy: int = 0,
     ) -> bool:
-        """Step back slightly and slide around an obstacle / up a beach pier ramp.
+        """Back cleanly off a pier wall / ramp curb / obstacle, then run a camera-steered wide arc.
 
+        Turning ~65 deg away from the ocean onto open beach sand and running forward (`W`)
+        carries the character cleanly around the wooden pier corner to the ramp entrance,
+        then turns back toward the beacon to walk straight up the ramp.
         Returns True early if `[F] <target_name>` appears during the maneuver.
         """
-        side_vk = VK_D if direction >= 0 else VK_A
         back_b = Binding("key", VK_S)
-        side_b = Binding("key", side_vk)
         fwd_b = Binding("key", VK_W)
+        yaw_dx = 285 if direction >= 0 else -285
 
         adapter.release()
-        # 1. Brief step back to clear tight corners/railings.
-        adapter._down(back_b)
-        wall_time.sleep(0.28)
-        adapter._up(back_b)
-
-        # 2. Slide laterally, then diagonally forward to climb ramps or clear trees.
-        adapter._down(side_b)
-        half_s = max(0.35, flank_s * 0.55)
-        start = wall_time.monotonic()
-        fwd_engaged = False
         try:
-            while wall_time.monotonic() - start < flank_s:
+            # 1. Back out into open space (clears pier side walls, ramp curbs, and signboard posts).
+            adapter._down(back_b)
+            back_start = wall_time.monotonic()
+            while wall_time.monotonic() - back_start < back_s:
                 if self.runtime.stopped:
                     return False
-                elapsed = wall_time.monotonic() - start
-                if not fwd_engaged and elapsed >= half_s:
-                    adapter._down(fwd_b)
-                    fwd_engaged = True
+                frame = self.runtime.capture()
+                if self.detect_target_interact(frame, target_name):
+                    return True
+                wall_time.sleep(0.10)
+            adapter._up(back_b)
+
+            # 2. Rotate camera ~65 deg toward open side (away from ocean on the beach) and run forward.
+            relative_camera(self.runtime.controller, yaw_dx, pitch_nudge_dy)
+            wall_time.sleep(0.08)
+
+            adapter._down(fwd_b)
+            arc_start = wall_time.monotonic()
+            prev_arc_frame = self.runtime.capture()
+            prev_arc_at = arc_start
+            arc_stall_ticks = 0
+            while wall_time.monotonic() - arc_start < arc_s:
+                if self.runtime.stopped:
+                    return False
                 frame = self.runtime.capture()
                 if self.detect_target_interact(frame, target_name):
                     return True
                 if _has_jump_prompt(frame):
                     self._tap_key(adapter, VK_SPACE)
+                now = wall_time.monotonic()
+                if now - prev_arc_at >= 0.28:
+                    if _scene_motion(prev_arc_frame, frame) < 2.6:
+                        arc_stall_ticks += 1
+                        if arc_stall_ticks >= 2:
+                            # This flank side is also blocked (e.g., shoreline water/cliff): abort early.
+                            break
+                    else:
+                        arc_stall_ticks = 0
+                    prev_arc_frame = frame
+                    prev_arc_at = now
                 wall_time.sleep(0.10)
+            adapter._up(fwd_b)
+
+            # 3. Turn camera back toward the beacon so the next run approaches straight up the ramp.
+            relative_camera(self.runtime.controller, -int(yaw_dx * 0.82), 0)
+            wall_time.sleep(0.08)
         finally:
             adapter.release()
         return False
@@ -349,13 +434,20 @@ class BeaconNavigator:
 
         deadline = task_time.monotonic() + max(15.0, float(timeout_s))
         last_err_x: float = 0.0
+        pitch_sign: int = 1
+        pending_pitch: tuple[int, int] | None = None  # (dy_sent, prev_by)
+        wrong_pitch_streak = 0
         last_sprint_toggle = 0.0
         last_jump_at = 0.0
+        last_unstick_at = 0.0
         prev_motion_frame: np.ndarray | None = None
         prev_motion_at = 0.0
+        free_motion_since: float | None = None
+        beacon_anchor: tuple[int, int, float] | None = None  # (bx, by, since_t)
         stall_ticks = 0
         flank_attempts = 0
         lost_sweeps = 0
+        behind_ticks = 0
         walking_forward = False
 
         try:
@@ -381,42 +473,79 @@ class BeaconNavigator:
                         adapter._up(fwd_b)
                         walking_forward = False
                     lost_sweeps += 1
-                    if lost_sweeps > 10:
+                    if lost_sweeps > 12:
                         # If tracking banner vanished, maybe we already arrived right next to NPC.
                         if self.runtime.find_text("正在寻找", roi=(15, 130, 260, 120), frame=frame) is None:
                             return self.detect_target_interact(frame, target_name)
                         lost_sweeps = 0
-                    relative_camera(self.runtime.controller, 280, 0)
+                    # Combine horizontal sweep with gentle vertical pitch recovery in case camera stared at floor/sky.
+                    sweep_dy = 0
+                    if lost_sweeps in (1, 2):
+                        sweep_dy = -90 * pitch_sign
+                    elif lost_sweeps in (4, 5):
+                        sweep_dy = 90 * pitch_sign
+                    relative_camera(self.runtime.controller, 280, sweep_dy)
                     wall_time.sleep(0.14)
                     prev_motion_frame = None
+                    beacon_anchor = None
+                    pending_pitch = None
                     continue
                 lost_sweeps = 0
                 bx, by, _ = beacon
                 err_x = float(bx - 640)
 
-                # 4. Large heading error or target behind player (clamped to bottom edge): turn in place.
-                if abs(err_x) > 240 or by > 535:
+                # Auto-verify camera Y-axis polarity (handles inverted vertical mouse settings gracefully).
+                if pending_pitch is not None:
+                    sent_dy, prev_by = pending_pitch
+                    pending_pitch = None
+                    if abs(err_x) <= 200 and 110 <= prev_by <= 515:
+                        delta_by = by - prev_by
+                        expected_dir = -1 if (sent_dy * pitch_sign) > 0 else 1
+                        if delta_by * expected_dir <= -18:
+                            wrong_pitch_streak += 1
+                            if wrong_pitch_streak >= 2:
+                                pitch_sign = -pitch_sign
+                                wrong_pitch_streak = 0
+                        elif delta_by * expected_dir >= 10:
+                            wrong_pitch_streak = 0
+
+                # 4. Large heading error or beacon at bottom edge (behind player or camera looking at sky): turn in place.
+                if abs(err_x) > 240 or by > BEACON_BEHIND_Y:
                     if walking_forward:
                         adapter._up(fwd_b)
                         walking_forward = False
-                    if by > 535 and abs(err_x) < 180:
-                        dx = 360
+                    if by > BEACON_BEHIND_Y:
+                        behind_ticks += 1
+                        # Nudge pitch down once in case camera is staring at sky; keep yawing if target is truly behind.
+                        dx = 300 if err_x >= 0 else -300
+                        dy = 75 * pitch_sign if behind_ticks == 1 else 0
                     else:
+                        behind_ticks = 0
                         dx = int(max(-360, min(360, err_x * 0.45)))
                         if abs(dx) < 90:
                             dx = 120 if err_x >= 0 else -120
-                    relative_camera(self.runtime.controller, dx, 0)
+                        dy = _compute_pitch_dy(by, err_x, pitch_sign)
+                    relative_camera(self.runtime.controller, dx, dy)
                     last_err_x = err_x
                     prev_motion_frame = None
+                    beacon_anchor = None
+                    free_motion_since = None
                     wall_time.sleep(0.11)
                     continue
+                behind_ticks = 0
 
-                # 5. Proportional fine camera yaw steering while running forward.
+                # 5. Proportional fine camera yaw + closed-loop vertical pitch while running forward.
+                dx = 0
                 if abs(err_x) > 34:
                     gain = 0.20 if (last_err_x * err_x < 0 and abs(last_err_x) < 220) else 0.34
-                    dx = int(max(-190, min(190, err_x * gain)))
-                    if abs(dx) >= 12:
-                        relative_camera(self.runtime.controller, dx, 0)
+                    cand_dx = int(max(-190, min(190, err_x * gain)))
+                    if abs(cand_dx) >= 12:
+                        dx = cand_dx
+                dy = _compute_pitch_dy(by, err_x, pitch_sign)
+                if dx != 0 or dy != 0:
+                    relative_camera(self.runtime.controller, dx, dy)
+                    if abs(dy) >= 24 and abs(dx) <= 90 and 115 <= by <= 510:
+                        pending_pitch = (dy, by)
                 last_err_x = err_x
 
                 # 6. Hold W to run toward the beacon.
@@ -425,49 +554,86 @@ class BeaconNavigator:
                     walking_forward = True
                     prev_motion_frame = frame
                     prev_motion_at = now
+                    beacon_anchor = (bx, by, now)
+                    free_motion_since = None
                     stall_ticks = 0
 
-                # 7. Auto-enable sprint via LShift (toggle) when walking and not right on top of NPC.
+                # 7. Auto-enable sprint via LShift (toggle) on open runs, staying controlled right after pier unsticking.
                 if (
                     not _is_sprinting(frame)
                     and now - last_sprint_toggle >= 1.8
-                    and by < 245
+                    and now - last_unstick_at >= 3.0
+                    and flank_attempts == 0
+                    and by < 275
                 ):
                     self._tap_key(adapter, VK_LSHIFT, hold_s=0.04)
                     last_sprint_toggle = now
 
-                # 8. Stall detection & obstacle / pier-ramp flank recovery.
-                if now - prev_motion_at >= 0.30:
+                # 8. Beacon-freeze stall detector (catches being wedged against pier walls even when water waves shimmer).
+                beacon_stalled = False
+                if abs(err_x) <= 150 and now - last_jump_at >= 0.7:
+                    if beacon_anchor is None:
+                        beacon_anchor = (bx, by, now)
+                    else:
+                        ax, ay, at = beacon_anchor
+                        if math.hypot(bx - ax, by - ay) >= 26.0:
+                            beacon_anchor = (bx, by, now)
+                        elif now - at >= 1.6:
+                            beacon_stalled = True
+                else:
+                    beacon_anchor = (bx, by, now)
+
+                # 9. Ground-motion stall detection & ocean-aware pier-ramp flank recovery.
+                if beacon_stalled or now - prev_motion_at >= 0.28:
                     motion = _scene_motion(prev_motion_frame, frame)
                     prev_motion_frame = frame
                     prev_motion_at = now
-                    if motion < 3.8:
-                        stall_ticks += 1
+                    if motion < 3.4 or beacon_stalled:
+                        stall_ticks += 2 if beacon_stalled else 1
+                        free_motion_since = None
                     else:
                         stall_ticks = 0
-                        if motion > 8.0:
-                            flank_attempts = 0
+                        if motion > 6.5:
+                            if free_motion_since is None:
+                                free_motion_since = now
+                            elif now - free_motion_since >= 1.8:
+                                flank_attempts = 0
+                        else:
+                            free_motion_since = None
 
-                    if stall_ticks == 2:
-                        # First quick recovery: try jumping over a small obstacle/ledge.
+                    if stall_ticks == 2 and not beacon_stalled:
+                        # First quick recovery: try jumping over a small bush/ledge.
                         self._tap_key(adapter, VK_SPACE)
                         last_jump_at = now
                     elif stall_ticks >= 3:
-                        # Persistent blocker (pier side wall / railing / tree): water-aware flank arc!
+                        # Persistent blocker (pier side wall / ramp curb / signboard / tree):
+                        # back out onto open sand and run a wide camera-steered arc away from the ocean!
                         flank_attempts += 1
                         water_bias = _water_side_bias(frame)
-                        if water_bias != 0 and flank_attempts <= 2:
-                            direction = water_bias
-                        elif water_bias != 0:
-                            direction = water_bias if flank_attempts % 2 == 1 else -water_bias
+                        if water_bias != 0:
+                            # On the beach pier: attempts 1, 2, 4 arc AWAY from the ocean onto the beach ramp entrance;
+                            # attempt 3 probes the opposite side in case the player is stuck on an inland post.
+                            direction = water_bias if flank_attempts in (1, 2, 4) else -water_bias
                         else:
                             direction = 1 if flank_attempts % 2 == 1 else -1
-                        flank_s = (0.95, 1.45, 2.05, 1.35)[min(flank_attempts - 1, 3)]
+                        back_s = (0.60, 0.85, 1.05, 0.95)[min(flank_attempts - 1, 3)]
+                        arc_s = (1.15, 1.80, 1.55, 2.35)[min(flank_attempts - 1, 3)]
+                        pitch_nudge = -45 * pitch_sign if by < 150 else 0
                         walking_forward = False
-                        if self._flank_unstick(adapter, direction, flank_s, target_name):
+                        if self._flank_unstick(
+                            adapter,
+                            direction,
+                            back_s,
+                            arc_s,
+                            target_name,
+                            pitch_nudge_dy=pitch_nudge,
+                        ):
                             return True
+                        last_unstick_at = wall_time.monotonic()
                         stall_ticks = 0
                         prev_motion_frame = None
+                        beacon_anchor = None
+                        free_motion_since = None
                         continue
 
                 wall_time.sleep(0.10)

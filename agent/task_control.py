@@ -103,11 +103,11 @@ class ForegroundSession:
 
     def _focus_lost_mode(self):
         try:
-            mode = str(node_action_params(self.context, "MaaPetit_FocusLost").get("mode") or "background").strip().lower()
-            return mode if mode in {"pause", "return", "background"} else "background"
+            mode = str(node_action_params(self.context, "MaaPetit_FocusLost").get("mode") or "pause").strip().lower()
+            return mode if mode in {"pause", "return", "background"} else "pause"
         except Exception:
             traceback.print_exc()
-            return "background"
+            return "pause"
 
     def _returns_to_game(self):
         return self._focus_lost_mode() == "return"

@@ -16,7 +16,12 @@ import {
   CircleDot,
 } from 'lucide-react';
 import { useAppStore, type TaskRunStatus } from '@/stores/appStore';
-import { isControllerAllowed, isResourceAllowed } from '@/stores/helpers';
+import {
+  isBackgroundModeEnabled,
+  isControllerAllowed,
+  isResourceAllowed,
+  isTaskBackgroundAllowed,
+} from '@/stores/helpers';
 import { useShallow } from 'zustand/react/shallow';
 import { maaService } from '@/services/maaService';
 import { useResolvedContent } from '@/services/contentResolver';
@@ -357,6 +362,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     interfaceTranslations,
     animatingTaskIds,
     removeAnimatingTaskId,
+    globalOptionValues,
   } = useAppStore(
     useShallow((state) => ({
       projectInterface: state.projectInterface,
@@ -382,6 +388,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       interfaceTranslations: state.interfaceTranslations,
       animatingTaskIds: state.animatingTaskIds,
       removeAnimatingTaskId: state.removeAnimatingTaskId,
+      globalOptionValues: state.globalOptionValues,
     })),
   );
 
@@ -423,7 +430,11 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     [taskDef?.resource, currentResourceName],
   );
 
-  const isIncompatible = isControllerIncompatible || isResourceIncompatible;
+  const isBackgroundMode = isBackgroundModeEnabled(globalOptionValues, projectInterface);
+  const isBackgroundIncompatible = !isTaskBackgroundAllowed(task.taskName, isBackgroundMode);
+
+  const isIncompatible =
+    isControllerIncompatible || isResourceIncompatible || isBackgroundIncompatible;
 
   // 生成不兼容提示信息
   const incompatibleReason = useMemo(() => {
@@ -435,20 +446,37 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     if (isResourceIncompatible) {
       reasons.push(t('taskItem.incompatibleResource'));
     }
+    if (isBackgroundIncompatible) {
+      reasons.push('仅支持前台模式');
+    }
     return reasons.join(', ');
-  }, [isIncompatible, isControllerIncompatible, isResourceIncompatible, t]);
+  }, [
+    isIncompatible,
+    isControllerIncompatible,
+    isResourceIncompatible,
+    isBackgroundIncompatible,
+    t,
+  ]);
 
-  // 生成支持的控制器提示（用于 Tooltip hover 显示）
+  // 生成不兼容详情提示（用于 Tooltip hover 显示）
   const supportedControllerHint = useMemo(() => {
-    if (!isControllerIncompatible || !taskDef?.controller || taskDef.controller.length === 0)
-      return '';
-    const labels = taskDef.controller.map((name) => {
-      const ctrl = projectInterface?.controller.find((c) => c.name === name);
-      return ctrl ? resolveI18nText(ctrl.label, langKey) || ctrl.name : name;
-    });
-    return t('taskItem.supportedControllers', { controllers: labels.join(', ') });
+    const hints: string[] = [];
+    if (isControllerIncompatible && taskDef?.controller && taskDef.controller.length > 0) {
+      const labels = taskDef.controller.map((name) => {
+        const ctrl = projectInterface?.controller.find((c) => c.name === name);
+        return ctrl ? resolveI18nText(ctrl.label, langKey) || ctrl.name : name;
+      });
+      hints.push(t('taskItem.supportedControllers', { controllers: labels.join(', ') }));
+    }
+    if (isBackgroundIncompatible) {
+      hints.push(
+        '当前处于「后台运行」模式，该任务需要前台键鼠/视角控制；请在设置中将「游戏离开前台时」切回「自动暂停」或「回到游戏」后使用。',
+      );
+    }
+    return hints.join('；');
   }, [
     isControllerIncompatible,
+    isBackgroundIncompatible,
     taskDef?.controller,
     projectInterface?.controller,
     resolveI18nText,
@@ -812,7 +840,9 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
             setEditName(task.customName || '');
             setIsEditing(true);
           },
-          onToggle: () => toggleTaskEnabled(instanceId, task.id),
+          onToggle: () => {
+            if (!isIncompatible) toggleTaskEnabled(instanceId, task.id);
+          },
           onExpand: () => toggleTaskExpanded(instanceId, task.id),
           onMoveUp: () => moveTaskUp(instanceId, task.id),
           onMoveDown: () => moveTaskDown(instanceId, task.id),
@@ -918,7 +948,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       className={clsx(
         'group bg-bg-secondary rounded-xl border border-border transition-shadow relative overflow-hidden',
         isDragging && 'shadow-lg opacity-50',
-        completedPeriod && 'opacity-60',
+        (completedPeriod || isIncompatible) && 'opacity-55',
         taskRunStatus === 'running' && 'task-item-running',
         isAnimating && 'animate-task-slide-in',
       )}
@@ -996,12 +1026,12 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                   isInstanceRunning || isIncompatible ? 'cursor-not-allowed' : 'cursor-pointer',
                 )}
                 onClick={handleNameClick}
-                title={t('taskItem.clickToToggle')}
+                title={isIncompatible ? incompatibleReason : t('taskItem.clickToToggle')}
               >
                 <span
                   className={clsx(
                     'min-w-0 text-sm font-medium truncate',
-                    completedPeriod ? 'text-text-muted' : task.enabled
+                    completedPeriod || isIncompatible ? 'text-text-muted' : task.enabled
                       ? 'text-text-primary'
                       : task.runOnce
                         ? 'text-accent'

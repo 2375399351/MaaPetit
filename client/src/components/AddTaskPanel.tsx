@@ -33,7 +33,13 @@ import {
   MXU_WEBHOOK_TASK_NAME,
 } from '@/types/specialTasks';
 import { getPretaskItems, pretaskName, pretaskItemId, buildPretaskDef } from '@/types/pretasks';
-import { generateId, isControllerAllowed, isResourceAllowed } from '@/stores/helpers';
+import {
+  generateId,
+  isBackgroundModeEnabled,
+  isControllerAllowed,
+  isResourceAllowed,
+  isTaskBackgroundAllowed,
+} from '@/stores/helpers';
 import { getProcessNameFromPath } from '@/utils/paths';
 import clsx from 'clsx';
 
@@ -187,6 +193,7 @@ export function AddTaskPanel() {
     setShowAddTaskPanel,
     addTaskPanelHeight,
     setAddTaskPanelHeight,
+    globalOptionValues,
   } = useAppStore();
 
   // Webhook 保留在注册表中以兼容已有任务，但不再提供新增入口。
@@ -229,16 +236,20 @@ export function AddTaskPanel() {
     });
   }, [projectInterface, devMode, searchQuery, resolveI18nText, langKey]);
 
-  // 检查任务是否与当前控制器/资源兼容（未选择控制器/资源时视为不兼容）
+  // 检查任务是否与当前控制器/资源及运行模式兼容（未选择控制器/资源时视为不兼容）
+  const isBackgroundMode = isBackgroundModeEnabled(globalOptionValues, projectInterface);
   const getTaskCompatibility = (task: TaskItem) => {
     const isControllerIncompatible = !isControllerAllowed(task, selectedControllerName, 'deny');
 
     const isResourceIncompatible = !isResourceAllowed(task, selectedResourceName, 'deny');
 
-    const isIncompatible = isControllerIncompatible || isResourceIncompatible;
+    const isBackgroundIncompatible = !isTaskBackgroundAllowed(task.name, isBackgroundMode);
+
+    const isIncompatible =
+      isControllerIncompatible || isResourceIncompatible || isBackgroundIncompatible;
 
     let reason = '';
-    let supportedControllerHint = '';
+    const hints: string[] = [];
     if (isIncompatible) {
       const reasons: string[] = [];
       if (isControllerIncompatible) {
@@ -248,18 +259,24 @@ export function AddTaskPanel() {
             const ctrl = projectInterface?.controller.find((c) => c.name === name);
             return ctrl ? resolveI18nText(ctrl.label, langKey) || ctrl.name : name;
           });
-          supportedControllerHint = t('taskItem.supportedControllers', {
-            controllers: labels.join(', '),
-          });
+          hints.push(
+            t('taskItem.supportedControllers', {
+              controllers: labels.join(', '),
+            }),
+          );
         }
       }
       if (isResourceIncompatible) {
         reasons.push(t('taskItem.incompatibleResource'));
       }
+      if (isBackgroundIncompatible) {
+        reasons.push('仅支持前台模式');
+        hints.push('后台运行模式仅支持纯界面领奖类任务，切回「自动暂停」或「回到游戏」后可用');
+      }
       reason = reasons.join(', ');
     }
 
-    return { isIncompatible, reason, supportedControllerHint };
+    return { isIncompatible, reason, supportedControllerHint: hints.join('；') };
   };
 
   /**
