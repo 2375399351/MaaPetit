@@ -91,6 +91,18 @@ class FishShadow:
 
 
 @dataclass(frozen=True)
+class ShoreFeatures:
+    """Rotation- and translation-invariant ORB features on static shore scenery."""
+
+    keypoints: tuple[cv2.KeyPoint, ...]
+    descriptors: np.ndarray | None
+
+
+_SHORE_ORB = cv2.ORB_create(nfeatures=500)
+_SHORE_BF = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
+
+
+@dataclass(frozen=True)
 class CastReticle:
     state: str  # "hit" | "miss" | "red"
     cx: int
@@ -566,51 +578,79 @@ def coastal_scene_motion(
     return float(np.mean(diff))
 
 
-def anchor_still_stuck(
-    anchor: np.ndarray | None,
-    curr: np.ndarray,
-    ocean_side: str,
-) -> tuple[bool, float, int]:
-    """Long-baseline visual progress check immune to smooth sand, wave shimmer, and yaw wiggle.
+def extract_shore_features(
+    frame: np.ndarray,
+    *,
+    ocean_mask: np.ndarray | None = None,
+) -> ShoreFeatures:
+    """Extract ORB landmarks from static shore scenery (masking HUD, ocean, and player/shadow)."""
+    small = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    ocean = segment_open_ocean(frame) if ocean_mask is None else ocean_mask
+    ocean_s = cv2.resize(ocean, (640, 360), interpolation=cv2.INTER_NEAREST)
+    hud_s = cv2.resize(
+        build_hud_mask(frame.shape[0], frame.shape[1]),
+        (640, 360),
+        interpolation=cv2.INTER_NEAREST,
+    )
+    mask = np.full((360, 640), 255, dtype=np.uint8)
+    mask[ocean_s > 0] = 0
+    mask[hud_s > 0] = 0
+    # Generous exclusion margins for top/bottom HUD, left quest memo, right Tab icon, and player+shadow.
+    mask[:65, :] = 0
+    mask[300:, :] = 0
+    mask[:165, :185] = 0
+    mask[235:, 555:] = 0
+    cv2.circle(mask, (320, 205), 75, 0, -1)
+    kps, desc = _SHORE_ORB.detectAndCompute(gray, mask)
+    return ShoreFeatures(keypoints=tuple(kps or ()), descriptors=desc)
 
-    Matches a shore-side textured patch from `anchor` (captured ~2.2s earlier) inside a wide
-    horizontal search window (`+-170 px X`, `+-110 px Y` in 1280x720) on `curr`:
-    - Requires real vertical texture (`mean(|Sobel_y|) >= 12.0`), rejecting featureless vertical
-      sandy beach stripes (`Sobel_y ~ 4..8`) while strongly matching piers (`~25`) and boulders (`~25`).
-    - Normal forward walking (`W`) scrolls scenery `+80..+140 px` downward in `2.2s`; genuine
-      stalls or sideways diagonal wall sliding keep vertical scroll tiny (`|dy| <= 28 px`,
-      `score >= 0.78`).
 
-    Returns `(is_stuck, match_score, dy_px_1280)`.
+def match_shore_progress(
+    old: ShoreFeatures,
+    curr: ShoreFeatures,
+) -> tuple[bool, int, float, float, float]:
+    """Estimate rigid 2D shore displacement at player feet between an older keyframe and `curr`.
+
+    Uses ORB + RANSAC 4-DOF similarity (`estimateAffinePartial2D`), making it invariant to
+    camera yaw rotation and wide lateral sliding (`+-450 px`) along diagonal boulders/cliffs
+    while accurately measuring true forward walking progress (`dy_1280 > 0`) on textured shores.
+
+    Returns `(matched, inliers, dy_1280, dx_1280, angle_deg)`.
     """
-    if anchor is None or anchor.shape != curr.shape:
-        return (False, 0.0, 0)
-    a = cv2.resize(anchor, (640, 360), interpolation=cv2.INTER_AREA)
-    c = cv2.resize(curr, (640, 360), interpolation=cv2.INTER_AREA)
-    ag = cv2.cvtColor(a, cv2.COLOR_BGR2GRAY)
-    cg = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY)
-
-    # Sample the inland/shore half opposite the ocean.
-    tx0 = 400 if ocean_side == "left" else 110
-    ty0, tw, th = 105, 130, 110
-    tpl = ag[ty0 : ty0 + th, tx0 : tx0 + tw]
-    if float(np.std(tpl)) < 14.0:
-        return (False, 0.0, 0)
-    # Reject smooth featureless vertical sand stripes (which self-match along Y even while walking).
-    sobel_y = float(np.mean(np.abs(cv2.Sobel(tpl, cv2.CV_32F, 0, 1, ksize=3))))
-    if sobel_y < 12.0:
-        return (False, 0.0, 0)
-
-    pad_x, pad_y = 85, 55
-    sx0, sy0 = max(0, tx0 - pad_x), max(0, ty0 - pad_y)
-    sx1, sy1 = min(640, tx0 + tw + pad_x), min(360, ty0 + th + pad_y)
-    search = cg[sy0:sy1, sx0:sx1]
-    res = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
-    _, mv, _, ml = cv2.minMaxLoc(res)
-    score = float(mv)
-    dy_1280 = ((sy0 + int(ml[1])) - ty0) * 2
-    stuck = score >= 0.78 and abs(dy_1280) <= 28
-    return (stuck, score, dy_1280)
+    if (
+        old.descriptors is None
+        or curr.descriptors is None
+        or len(old.keypoints) < 12
+        or len(curr.keypoints) < 12
+    ):
+        return (False, 0, 0.0, 0.0, 0.0)
+    raw_matches = _SHORE_BF.knnMatch(old.descriptors, curr.descriptors, k=2)
+    good = [m[0] for m in raw_matches if len(m) == 2 and m[0].distance < 0.78 * m[1].distance]
+    if len(good) < 10:
+        return (False, 0, 0.0, 0.0, 0.0)
+    pts1 = np.float32([old.keypoints[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
+    pts2 = np.float32([curr.keypoints[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
+    M, inliers = cv2.estimateAffinePartial2D(
+        pts1,
+        pts2,
+        method=cv2.RANSAC,
+        ransacReprojThreshold=4.0,
+        maxIters=500,
+    )
+    if M is None or inliers is None:
+        return (False, 0, 0.0, 0.0, 0.0)
+    n_in = int(np.sum(inliers))
+    scale = float(np.hypot(M[0, 0], M[0, 1]))
+    angle_deg = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
+    if n_in < 14 or not (0.85 <= scale <= 1.18):
+        return (False, n_in, 0.0, 0.0, angle_deg)
+    # Measure ground displacement directly under the player's feet (640, 420) -> (320, 210) in 640x360.
+    px2 = float(M[0, 0] * 320.0 + M[0, 1] * 210.0 + M[0, 2])
+    py2 = float(M[1, 0] * 320.0 + M[1, 1] * 210.0 + M[1, 2])
+    dx_1280 = (px2 - 320.0) * 2.0
+    dy_1280 = (py2 - 210.0) * 2.0
+    return (True, n_in, dy_1280, dx_1280, angle_deg)
 
 
 def sky_visible_ratio(frame: np.ndarray) -> float:

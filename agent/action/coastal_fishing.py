@@ -36,12 +36,14 @@ from coastal_vision import (
     COAST_RED_LINE_ROI,
     CoastalVision,
     FishShadow,
+    ShoreFeatures,
     aim_and_cast_reticle,
     analyze_coastline,
-    anchor_still_stuck,
     coastal_scene_motion,
     detect_fish_shadows,
     detect_ocean_side,
+    extract_shore_features,
+    match_shore_progress,
     segment_open_ocean,
 )
 from daily.exploration import DialogueDetector
@@ -520,15 +522,17 @@ class CoastalFishingAction(CustomAction):
         harvest_counts: Counter[str] = Counter()
 
         walking = False
+        walk_time = 0.0
+        last_loop_at = task_time.monotonic()
         stall_ticks = 0
-        anchor_warned = False
+        place_warned = False
         lost_coast_ticks = 0
         fish_confirm_streak = 0
         skip_fish_until = 0.0
         prev_motion_frame = None
         prev_motion_at = 0.0
-        anchor_frame = None
-        anchor_at = 0.0
+        place_history: list[tuple[float, ShoreFeatures]] = []
+        last_place_sample_walk = -1.0
         stall_grace_until = 0.0
         last_bag_check_at = 0.0
         last_pitch_keep_at = task_time.monotonic()
@@ -548,7 +552,8 @@ class CoastalFishingAction(CustomAction):
                 return False
             side_cn = "左侧" if ocean_side == "left" else "右侧"
             runtime.log(f"已锁定最俯视视角，检测到海面位于画面{side_cn}，开始沿海岸线巡逻。", detail=True)
-            stall_grace_until = task_time.monotonic() + 2.0
+            last_loop_at = task_time.monotonic()
+            stall_grace_until = last_loop_at + 2.0
 
             while not runtime.stopped:
                 if max_catches > 0 and catches >= max_catches:
@@ -557,6 +562,10 @@ class CoastalFishingAction(CustomAction):
                 adapter.check()
                 frame = runtime.capture()
                 now = task_time.monotonic()
+                dt_loop = max(0.0, min(0.5, now - last_loop_at))
+                last_loop_at = now
+                if walking:
+                    walk_time += dt_loop
 
                 # 1. Periodic bag full / rod durability stop guard (avoid running OCR on every walk tick).
                 if now - last_bag_check_at >= 3.0:
@@ -572,8 +581,8 @@ class CoastalFishingAction(CustomAction):
                         walking = False
                     runtime.press_key("skip", post_delay=0.45)
                     prev_motion_frame = None
-                    anchor_frame = None
-                    anchor_warned = False
+                    place_history.clear()
+                    place_warned = False
                     continue
 
                 # 3. Pre-patrol zero-hunger check.
@@ -586,8 +595,8 @@ class CoastalFishingAction(CustomAction):
                 if eat_inc > 0:
                     walking = False
                     prev_motion_frame = None
-                    anchor_frame = None
-                    anchor_warned = False
+                    place_history.clear()
+                    place_warned = False
                     stall_ticks = 0
                     # Allow eating animation to finish and walking to accelerate before checking stall.
                     stall_grace_until = task_time.monotonic() + 3.2
@@ -626,8 +635,6 @@ class CoastalFishingAction(CustomAction):
                                 runtime.log("换视角二次确认未见鱼影（疑似水面反光或岸边阴影），继续沿海岸巡逻。", detail=True)
                                 skip_fish_until = task_time.monotonic() + 0.9
                                 prev_motion_frame = None
-                                anchor_frame = None
-                                anchor_warned = False
                                 continue
                             best_fish = verified_fish
 
@@ -647,7 +654,8 @@ class CoastalFishingAction(CustomAction):
                             )
                             last_bag_check_at = 0.0
                             prev_motion_frame = None
-                            anchor_frame = None
+                            place_history.clear()
+                            place_warned = False
                             stall_ticks = 0
                             lost_coast_ticks = 0
 
@@ -669,7 +677,6 @@ class CoastalFishingAction(CustomAction):
                                 if ate_ok:
                                     eats += 1
                                     stall_grace_until = task_time.monotonic() + 3.2
-                                anchor_warned = False
                                 continue
                             if aim_res.status == "cancelled":
                                 if verify_yaw:
@@ -677,7 +684,6 @@ class CoastalFishingAction(CustomAction):
                                     runtime.sleep(0.08)
                                 # Walk past unreachable fish before re-attempting.
                                 skip_fish_until = task_time.monotonic() + 2.4
-                                anchor_warned = False
                                 continue
 
                             casts += 1
@@ -737,9 +743,9 @@ class CoastalFishingAction(CustomAction):
                         turnarounds += 1
                         lost_coast_ticks = 0
                         stall_ticks = 0
-                        anchor_warned = False
+                        place_history.clear()
+                        place_warned = False
                         prev_motion_frame = None
-                        anchor_frame = None
                         stall_grace_until = task_time.monotonic() + 3.5
                         continue
                     # Gently yaw back toward the expected ocean side to re-acquire shoreline.
@@ -759,8 +765,6 @@ class CoastalFishingAction(CustomAction):
                     relative_camera(runtime.controller, dx, 0)
                     last_err_x = err_x
                     prev_motion_frame = None
-                    anchor_frame = None
-                    anchor_warned = False
                     runtime.sleep(0.10)
                     continue
 
@@ -777,45 +781,49 @@ class CoastalFishingAction(CustomAction):
                     walking = True
                     prev_motion_frame = frame
                     prev_motion_at = now
-                    anchor_frame = frame
-                    anchor_at = now
-                    anchor_warned = False
                     stall_ticks = 0
 
-                # 8. Dual-timescale stall detection with post-action grace period:
-                #    - Short-term (0.40s x 5 = ~2.0s) strict dry-shore diff catches dead stops on piers.
-                #    - Wide-horizontal (2.20s + 0.65s confirm) vertical-textured anchor check catches
-                #      diagonal boulder wall sliding while ignoring smooth sandy beaches and normal
-                #      forward walking (`dy >= +30 px`).
+                # 8. Dual-layer stall & loop-closure detection with post-action grace period:
+                #    - Rolling rotation/slide-invariant ORB visual odometry (`place_history`, indexed
+                #      by pure walking time): catches pier stalls, diagonal boulder wall sliding, AND
+                #      left-right ping-pong oscillations (even across 15deg yaw + 300px lateral sway)
+                #      while tracking normal walking (`+34..55 px/s`) with sub-pixel accuracy.
+                #    - Short-term (0.40s x 5 = ~2.0s) strict dry-shore diff as fallback on smooth piers.
                 trigger_turnaround = False
                 if now < stall_grace_until:
                     prev_motion_frame = frame
                     prev_motion_at = now
-                    anchor_frame = frame
-                    anchor_at = now
-                    anchor_warned = False
+                    place_history.clear()
+                    last_place_sample_walk = walk_time
+                    place_warned = False
                     stall_ticks = 0
                 else:
-                    if anchor_frame is None:
-                        anchor_frame = frame
-                        anchor_at = now
-                    elif now - anchor_at >= (0.65 if anchor_warned else 2.20):
-                        still_same, anc_score, anc_dy = anchor_still_stuck(anchor_frame, frame, ocean_side)
-                        if still_same:
-                            if anchor_warned:
+                    if not place_history or walk_time - last_place_sample_walk >= 0.85:
+                        curr_feat = extract_shore_features(frame, ocean_mask=ocean)
+                        stagnant_match: tuple[float, int, float, float] | None = None
+                        for old_wt, old_feat in place_history:
+                            dt_w = walk_time - old_wt
+                            if dt_w < 2.4:
+                                continue
+                            matched, n_in, dy_px, dx_px, _ = match_shore_progress(old_feat, curr_feat)
+                            if matched and (dy_px / dt_w) <= 20.0:
+                                stagnant_match = (dt_w, n_in, dy_px, dx_px)
+                                break
+                        if stagnant_match is not None:
+                            dt_w, n_in, dy_px, dx_px = stagnant_match
+                            if place_warned:
                                 runtime.log(
-                                    f"画面锚点连续未前进（相似度 {anc_score:.2f}, 纵向位移 {anc_dy}px），触发掉头。",
+                                    f"视觉地标持续未前进（{dt_w:.1f}s 内纵向位移 {dy_px:+.0f}px，横向 {dx_px:+.0f}px，匹配 {n_in} 点），触发掉头。",
                                     detail=True,
                                 )
                                 trigger_turnaround = True
                             else:
-                                anchor_warned = True
-                                anchor_at = now
+                                place_warned = True
                         else:
-                            anchor_frame = frame
-                            anchor_at = now
-                            anchor_warned = False
-                            stall_ticks = 0
+                            place_warned = False
+                        place_history.append((walk_time, curr_feat))
+                        place_history = [item for item in place_history if walk_time - item[0] <= 7.5]
+                        last_place_sample_walk = walk_time
 
                     if not trigger_turnaround:
                         if prev_motion_frame is None:
@@ -844,9 +852,9 @@ class CoastalFishingAction(CustomAction):
                     )
                     turnarounds += 1
                     stall_ticks = 0
-                    anchor_warned = False
+                    place_history.clear()
+                    place_warned = False
                     prev_motion_frame = None
-                    anchor_frame = None
                     stall_grace_until = task_time.monotonic() + 3.5
                     continue
 
