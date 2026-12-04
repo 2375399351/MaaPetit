@@ -394,29 +394,27 @@ class BeaconNavigator:
         adapter: ForegroundInput,
         direction: int,
         back_s: float,
-        arc_s: float,
+        side_s: float,
         target_name: str,
         *,
         pitch_nudge_dy: int = 0,
         clear_shoreline_water: bool = False,
         max_back_s: float = 0.0,
     ) -> bool:
-        """Back cleanly off a pier L-corner / ramp wall / obstacle, then run a camera-steered wide arc.
+        """Back cleanly inland (`S`), then run strictly 90-deg perpendicular (`D`/`A`, no `W`).
 
-        When trapped in the pier's 90-deg shoreline L-corner (pier deck ahead, bridge wall on side,
-        water at feet), `clear_shoreline_water=True` keeps backing straight inland (`S`) until out
-        of the shoreline water onto dry sand + extra ramp-length clearance, then turns ~72 deg
-        across the front of the ramp mouth and lines up straight up the ramp.
+        Using pure `S` followed by pure `D`/`A` (instead of a small camera turn + `W`) prevents
+        angling diagonally back into the pier ramp's side curb and reliably carries the character
+        6+ meters across dry sand directly in front of the open wooden ramp mouth.
         Returns True early if `[F] <target_name>` appears during the maneuver.
         """
         back_b = Binding("key", VK_S)
-        fwd_b = Binding("key", VK_W)
-        yaw_dx = (310 if clear_shoreline_water else 275) * (1 if direction >= 0 else -1)
+        side_b = Binding("key", VK_D if direction >= 0 else VK_A)
         hard_back_limit = max(back_s, max_back_s) if clear_shoreline_water else back_s
 
         adapter.release()
         try:
-            # 1. Back out onto dry open ground (long enough to clear the entire 5m pier bridge wall).
+            # 1. Back straight out onto dry open ground (long enough to clear the entire 5m pier bridge wall).
             adapter._down(back_b)
             back_start = wall_time.monotonic()
             dry_since: float | None = None
@@ -431,10 +429,10 @@ class BeaconNavigator:
                     return True
                 if clear_shoreline_water:
                     _, _, water_tot = _shoreline_water_metrics(frame)
-                    if water_tot < 0.06:
+                    if water_tot < 0.05:
                         if dry_since is None:
                             dry_since = wall_time.monotonic()
-                        elif elapsed >= back_s and wall_time.monotonic() - dry_since >= 0.65:
+                        elif elapsed >= back_s and wall_time.monotonic() - dry_since >= 0.75:
                             break
                     else:
                         dry_since = None
@@ -443,16 +441,17 @@ class BeaconNavigator:
                 wall_time.sleep(0.10)
             adapter._up(back_b)
 
-            # 2. Rotate camera toward the ramp / open beach side and run across in front of the ramp mouth.
-            relative_camera(self.runtime.controller, yaw_dx, pitch_nudge_dy)
-            wall_time.sleep(0.08)
+            if pitch_nudge_dy != 0:
+                relative_camera(self.runtime.controller, 0, pitch_nudge_dy)
+                wall_time.sleep(0.06)
 
-            adapter._down(fwd_b)
-            arc_start = wall_time.monotonic()
-            prev_arc_frame = self.runtime.capture()
-            prev_arc_at = arc_start
-            arc_stall_ticks = 0
-            while wall_time.monotonic() - arc_start < arc_s:
+            # 2. Pure 90-deg lateral run (`D` or `A`, ZERO `W`) across dry sand in front of the ramp mouth.
+            adapter._down(side_b)
+            side_start = wall_time.monotonic()
+            prev_side_frame = self.runtime.capture()
+            prev_side_at = side_start
+            side_stall_ticks = 0
+            while wall_time.monotonic() - side_start < side_s:
                 if self.runtime.stopped:
                     return False
                 frame = self.runtime.capture()
@@ -461,21 +460,20 @@ class BeaconNavigator:
                 if _has_jump_prompt(frame):
                     self._tap_key(adapter, VK_SPACE)
                 now = wall_time.monotonic()
-                if now - prev_arc_at >= 0.30:
-                    if _scene_motion(prev_arc_frame, frame) < 1.9:
-                        arc_stall_ticks += 1
-                        if arc_stall_ticks >= 3:
-                            # This flank side is also blocked: abort early instead of pushing blindly.
+                if now - prev_side_at >= 0.30:
+                    if _scene_motion(prev_side_frame, frame) < 1.8:
+                        side_stall_ticks += 1
+                        if side_stall_ticks >= 3:
                             break
                     else:
-                        arc_stall_ticks = 0
-                    prev_arc_frame = frame
-                    prev_arc_at = now
+                        side_stall_ticks = 0
+                    prev_side_frame = frame
+                    prev_side_at = now
                 wall_time.sleep(0.10)
-            adapter._up(fwd_b)
+            adapter._up(side_b)
 
-            # 3. Turn camera back toward the beacon so the next run approaches straight up the ramp.
-            relative_camera(self.runtime.controller, -int(yaw_dx * 0.85), 0)
+            # 3. Gently turn camera back toward the target so the main loop lines up straight up the ramp.
+            relative_camera(self.runtime.controller, -200 if direction >= 0 else 200, 0)
             wall_time.sleep(0.08)
         finally:
             adapter.release()
@@ -643,32 +641,39 @@ class BeaconNavigator:
                             free_motion_since = None
 
                     _, _, shore_water = _shoreline_water_metrics(frame)
-                    in_pier_water = shore_water >= 0.12
+                    water_bias = _water_side_bias(frame)
+                    in_pier_water = shore_water >= 0.10
+                    near_pier = in_pier_water or water_bias != 0
 
-                    if stall_ticks == 3 and not in_pier_water:
+                    if stall_ticks == 3 and not near_pier:
                         # Inland quick recovery: try jumping over a small bush/ledge before flanking.
                         self._tap_key(adapter, VK_SPACE)
                         last_jump_at = now
-                    elif stall_ticks >= (4 if in_pier_water else 5):
+                    elif stall_ticks >= (4 if near_pier else 5):
                         # Persistent blocker:
-                        # - If wedged in pier shoreline L-corner (water at feet + pier wall + bridge wall):
-                        #   back all the way onto dry beach past the 5m ramp mouth, then arc across to face the ramp!
-                        # - Otherwise (inland tree/fence/curb): standard compact back-and-flank arc.
+                        # - Near the beach pier (`in_pier_water` or `water_bias != 0`): back well onto dry sand
+                        #   and run strictly 90-deg perpendicular (`D`/`A`) past the ramp mouth so we never clip
+                        #   the ramp's side curb again!
+                        # - Inland obstacle (tree/fence): compact back + lateral bypass.
                         flank_attempts += 1
-                        water_bias = _water_side_bias(frame)
                         if water_bias != 0:
                             direction = water_bias if flank_attempts in (1, 2, 4) else -water_bias
                         else:
                             direction = 1 if flank_attempts % 2 == 1 else -1
 
+                        speed_scale = 0.65 if _is_sprinting(frame) else 1.0
                         if in_pier_water:
-                            back_s = (1.65, 2.20, 2.50, 2.60)[min(flank_attempts - 1, 3)]
-                            max_back_s = (2.60, 3.20, 3.50, 3.60)[min(flank_attempts - 1, 3)]
-                            arc_s = (1.45, 2.00, 1.70, 2.40)[min(flank_attempts - 1, 3)]
-                        else:
-                            back_s = (0.60, 0.90, 1.15, 1.00)[min(flank_attempts - 1, 3)]
+                            back_s = (1.85, 2.35, 2.65, 2.80)[min(flank_attempts - 1, 3)] * speed_scale
+                            max_back_s = (3.00, 3.50, 3.80, 4.00)[min(flank_attempts - 1, 3)] * speed_scale
+                            side_s = (2.35, 3.10, 2.75, 3.60)[min(flank_attempts - 1, 3)] * speed_scale
+                        elif near_pier:
+                            back_s = (1.25, 1.75, 2.15, 2.25)[min(flank_attempts - 1, 3)] * speed_scale
                             max_back_s = back_s
-                            arc_s = (1.15, 1.70, 1.50, 2.15)[min(flank_attempts - 1, 3)]
+                            side_s = (2.15, 2.95, 2.60, 3.50)[min(flank_attempts - 1, 3)] * speed_scale
+                        else:
+                            back_s = (0.70, 1.05, 1.30, 1.15)[min(flank_attempts - 1, 3)] * speed_scale
+                            max_back_s = back_s
+                            side_s = (1.35, 2.00, 1.80, 2.45)[min(flank_attempts - 1, 3)] * speed_scale
 
                         pitch_nudge = -45 * pitch_sign if by < 150 else 0
                         walking_forward = False
@@ -676,7 +681,7 @@ class BeaconNavigator:
                             adapter,
                             direction,
                             back_s,
-                            arc_s,
+                            side_s,
                             target_name,
                             pitch_nudge_dy=pitch_nudge,
                             clear_shoreline_water=in_pier_water,
