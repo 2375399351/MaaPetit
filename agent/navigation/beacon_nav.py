@@ -158,8 +158,26 @@ def open_map(runtime: Runtime) -> bool:
     return _is_map_open(runtime, runtime.capture())
 
 
+def _is_already_tracking_on_hud(runtime: Runtime, frame: np.ndarray, target_name: str) -> bool:
+    """True when the 3D HUD left banner already shows `正在寻找<target_name>`."""
+    if _is_map_open(runtime, frame) or not target_name:
+        return False
+    banner_roi = (15, 130, 280, 130)
+    if runtime.find_text("正在寻找", roi=banner_roi, frame=frame) is None:
+        return False
+    keywords: list[str] = [target_name]
+    if len(target_name) >= 3:
+        keywords.append(target_name[:2])
+        keywords.append(target_name[-2:])
+    return runtime.find_text(tuple(keywords), roi=banner_roi, frame=frame) is not None
+
+
 def start_map_tracking(runtime: Runtime, target_name: str, *, category: str = "友邻") -> bool:
-    """Open Map, select `target_name` under `category`, and click 寻找友邻 / 寻找."""
+    """Open Map, select `target_name` under `category`, and click 寻找友邻 / 寻找 (never 取消寻找)."""
+    initial = runtime.capture()
+    if _is_already_tracking_on_hud(runtime, initial, target_name):
+        return True
+
     if not open_map(runtime):
         runtime.log("未能打开地图界面，无法启动自动寻路。")
         return False
@@ -181,7 +199,7 @@ def start_map_tracking(runtime: Runtime, target_name: str, *, category: str = "�
             check = runtime.capture()
             if (
                 runtime.find_text(target_name, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None
-                or runtime.find_text(("寻找友邻", "寻找", "追踪"), roi=MAP_TRACK_BTN_ROI, frame=check) is not None
+                or runtime.find_text(("寻找友邻", "取消寻找", "寻找", "追踪"), roi=MAP_TRACK_BTN_ROI, frame=check) is not None
             ):
                 selected = True
 
@@ -204,9 +222,11 @@ def start_map_tracking(runtime: Runtime, target_name: str, *, category: str = "�
         runtime.click(MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=0.6)
         return False
 
-    # Click 寻找友邻 / 寻找 button on the right side.
-    if runtime.click_text(("寻找友邻", "寻找", "追踪"), roi=MAP_TRACK_BTN_ROI, post_delay=0.9) is None:
-        runtime.click(MAP_TRACK_BTN_FALLBACK[0], MAP_TRACK_BTN_FALLBACK[1], post_delay=0.9)
+    # If the target is already being tracked, the button reads "取消寻找" — do NOT click it!
+    btn_frame = runtime.capture()
+    if runtime.find_text(("取消寻找", "取消追踪", "取消"), roi=MAP_TRACK_BTN_ROI, frame=btn_frame) is None:
+        if runtime.click_text(("寻找友邻", "寻找设施", "寻找房屋", "寻找", "追踪"), roi=MAP_TRACK_BTN_ROI, post_delay=0.9, frame=btn_frame) is None:
+            runtime.click(MAP_TRACK_BTN_FALLBACK[0], MAP_TRACK_BTN_FALLBACK[1], post_delay=0.9)
 
     # Close map if it didn't auto-close.
     for _ in range(3):
