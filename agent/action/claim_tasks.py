@@ -87,7 +87,7 @@ REDEEM_CONFIRM_ROI = (520, 420, 240, 85)
 REDEEM_CONFIRM_FALLBACK = (639, 458)
 REDEEM_MODAL_CLOSE_PT = (859, 212)
 
-HUD_PHONE_BTN_PT = (56, 48)
+HUD_PHONE_BTN_PT = (52, 40)
 PHONE_APP_KEYWORDS = ("奇物商城", "星海唤舟", "络米足迹", "万象收藏", "星订单", "小栖地")
 MAIN_HUD_KEYWORDS = ("星湾", "络米足迹", "背包", "街市导览")
 REWARD_POPUP_KEYWORDS = ("点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续", "获得物品", "恭喜获得")

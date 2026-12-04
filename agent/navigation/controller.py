@@ -90,12 +90,21 @@ class ForegroundInput:
         self.capture_requires_foreground = bool(type(capture_method) is int
                                                 and capture_method & screen_methods)
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel32.GetCurrentThreadId.argtypes = []
+        self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
         self.user32.GetForegroundWindow.argtypes = []
         self.user32.GetForegroundWindow.restype = wintypes.HWND
         self.user32.SetForegroundWindow.argtypes = [wintypes.HWND]
         self.user32.SetForegroundWindow.restype = wintypes.BOOL
         self.user32.BringWindowToTop.argtypes = [wintypes.HWND]
         self.user32.BringWindowToTop.restype = wintypes.BOOL
+        self.user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user32.ShowWindow.restype = wintypes.BOOL
+        self.user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        self.user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        self.user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        self.user32.AttachThreadInput.restype = wintypes.BOOL
         self.user32.IsWindowVisible.argtypes = [wintypes.HWND]
         self.user32.IsWindowVisible.restype = wintypes.BOOL
         self.user32.IsWindow.argtypes = [wintypes.HWND]
@@ -390,8 +399,45 @@ class ForegroundInput:
             lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
             return lparam, sx, sy, cx, cy
 
+    def _activate_window(self, target_hwnd: int) -> bool:
+        """Reliably switch OS foreground focus to target_hwnd using AttachThreadInput fallback."""
+        if (
+            not target_hwnd
+            or not self.user32.IsWindow(target_hwnd)
+            or not self.user32.IsWindowVisible(target_hwnd)
+        ):
+            return False
+        if int(self.user32.GetForegroundWindow() or 0) == int(target_hwnd):
+            return True
+        if self.user32.SetForegroundWindow(target_hwnd):
+            if int(self.user32.GetForegroundWindow() or 0) == int(target_hwnd):
+                return True
+        cur_tid = int(self.kernel32.GetCurrentThreadId())
+        fg_hwnd = int(self.user32.GetForegroundWindow() or 0)
+        fg_tid = int(self.user32.GetWindowThreadProcessId(fg_hwnd, None)) if fg_hwnd else 0
+        target_tid = int(self.user32.GetWindowThreadProcessId(target_hwnd, None))
+        attached: list[int] = []
+        try:
+            for tid in dict.fromkeys((fg_tid, target_tid)):
+                if tid and tid != cur_tid and self.user32.AttachThreadInput(cur_tid, tid, True):
+                    attached.append(tid)
+            if self.user32.IsIconic(target_hwnd):
+                self.user32.ShowWindow(target_hwnd, 9)
+            self.user32.BringWindowToTop(target_hwnd)
+            self.user32.SetForegroundWindow(target_hwnd)
+        finally:
+            for tid in reversed(attached):
+                self.user32.AttachThreadInput(cur_tid, tid, False)
+        if int(self.user32.GetForegroundWindow() or 0) == int(target_hwnd):
+            return True
+        # Final fallback: lone Alt key-up unlocks Windows foreground lock without opening menus.
+        self.user32.keybd_event(18, 0, 0x0002, 0)
+        self.user32.BringWindowToTop(target_hwnd)
+        self.user32.SetForegroundWindow(target_hwnd)
+        return int(self.user32.GetForegroundWindow() or 0) == int(target_hwnd)
+
     def pulse_key_brief_focus(self, key: int) -> bool:
-        """Briefly focus the game window (~0.2s) to send a 3D hotkey, then restore the user's window."""
+        """Briefly focus the game window (~0.3s) to send a 3D hotkey, then reliably restore the user's window."""
         if type(key) is not int or not 0 < key < 256:
             raise NavigationError("按键参数无效。")
         if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
@@ -402,24 +448,25 @@ class ForegroundInput:
         prev_hwnd = int(self.user32.GetForegroundWindow() or 0)
         succeeded = False
         try:
-            self.controller.post_key_up(18).wait()
-            deadline = wall_time.monotonic() + 0.28
+            if not self._activate_window(self.hwnd):
+                self.controller.post_key_up(18).wait()
+            deadline = wall_time.monotonic() + 0.32
             while not self.foreground() and wall_time.monotonic() < deadline:
                 if self.stopped():
                     return False
                 wall_time.sleep(0.015)
             if self.foreground() and not self.stopped():
-                succeeded = bool(self.controller.post_click_key(key).wait().succeeded)
-                wall_time.sleep(0.08)
+                # Give Unity ~150ms after WM_ACTIVATE so Raw Input re-binds and won't swallow the first key.
+                wall_time.sleep(0.15)
+                if self.foreground() and not self.stopped():
+                    succeeded = bool(self.controller.post_click_key(key).wait().succeeded)
+                    wall_time.sleep(0.10)
         finally:
-            if (
-                prev_hwnd
-                and prev_hwnd != self.hwnd
-                and self.user32.IsWindow(prev_hwnd)
-                and self.user32.IsWindowVisible(prev_hwnd)
-            ):
-                if not self.user32.SetForegroundWindow(prev_hwnd):
-                    self.user32.BringWindowToTop(prev_hwnd)
+            if prev_hwnd and prev_hwnd != self.hwnd:
+                for _ in range(3):
+                    if self._activate_window(prev_hwnd):
+                        break
+                    wall_time.sleep(0.03)
         return succeeded
 
     def click_window_key(self, key, pause=None, seconds=.05):
