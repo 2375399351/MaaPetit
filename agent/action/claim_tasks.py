@@ -69,6 +69,26 @@ FOOTPRINTS_JUMP_UP_PT = (1191, 191)
 FOOTPRINTS_JUMP_DOWN_ROI = (1135, 590, 115, 115)
 FOOTPRINTS_JUMP_DOWN_PT = (1191, 650)
 
+# 万象收藏 calibrated 1280x720 ROIs & safe click centers (always click button center, never the top-right badge!).
+ENCYCLOPEDIA_HEADER_ROI = (20, 15, 220, 75)
+ENCYCLOPEDIA_MAIN_BADGE_ROI = (10, 80, 1250, 620)
+ENCYCLOPEDIA_MAIN_TARGETS: tuple[tuple[str, int, int], ...] = (
+    ("植物", 584, 238),
+    ("杂物", 1014, 244),
+    ("家具", 258, 478),
+    ("服饰", 872, 399),
+    ("生物", 598, 535),
+    ("菜肴", 995, 577),
+    ("当前收藏值", 147, 655),
+)
+ENCYCLOPEDIA_TOP_PILL_ROI = (340, 6, 600, 76)
+ENCYCLOPEDIA_MILESTONE_BAR_ROI = (280, 608, 940, 98)
+ENCYCLOPEDIA_CAPSULE_ROI = (50, 605, 280, 95)
+ENCYCLOPEDIA_CAPSULE_PT = (180, 656)
+ENCYCLOPEDIA_GROUP_GIFT_ROI = (1110, 82, 85, 535)
+ENCYCLOPEDIA_RETURN_PT = (1222, 40)
+ENCYCLOPEDIA_CATEGORY_KEYWORDS = ("生物", "植物", "杂物", "家具", "服饰", "菜肴")
+
 PHONE_SETTINGS_FALLBACK = (163, 615)
 SETTINGS_HEADER_ROI = (40, 15, 200, 85)
 SETTINGS_TOP_PILL_ROI = (485, 10, 315, 75)
@@ -921,4 +941,287 @@ class RedeemCodesAction(CustomAction):
 
         _finish_phone_subpage(runtime)
         runtime.log(f"【兑换码兑换】完成：共提交 {len(codes)} 个，成功 {succeeded} 个（奖励请前往飞件箱领取）。")
+        return True
+
+
+def _find_gift_badges_roi(
+    frame: np.ndarray,
+    tpl: np.ndarray | None,
+    roi: tuple[int, int, int, int],
+    *,
+    threshold: float = 0.76,
+) -> list[tuple[int, int]]:
+    """Detect all orange gift badges in ROI, deduplicated and ordered left-to-right."""
+    if tpl is None:
+        return []
+    rx, ry, rw, rh = roi
+    crop = frame[ry : ry + rh, rx : rx + rw]
+    th, tw = tpl.shape[:2]
+    if crop.shape[0] < th or crop.shape[1] < tw:
+        return []
+    res = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
+    ys, xs = np.where(res >= threshold)
+    raw_hits = sorted(
+        ((float(res[y, x]), rx + int(x) + tw // 2, ry + int(y) + th // 2) for y, x in zip(ys, xs)),
+        reverse=True,
+    )
+    deduped: list[tuple[int, int]] = []
+    for _, px, py in raw_hits:
+        if all(abs(px - hx) > 16 or abs(py - hy) > 16 for hx, hy in deduped):
+            deduped.append((px, py))
+    deduped.sort(key=lambda pt: (pt[0], pt[1]))
+    return deduped
+
+
+def _encyclopedia_main_target(bx: int, by: int) -> tuple[str, int, int]:
+    """Map an orange gift badge on 万象收藏 main desk to its parent button center (never click the badge!)."""
+    best: tuple[float, str, int, int] | None = None
+    for name, cx, cy in ENCYCLOPEDIA_MAIN_TARGETS:
+        if cx <= bx + 18 and cy >= by - 18:
+            dist = ((bx - cx) ** 2 + (by - cy) ** 2) ** 0.5
+            if dist <= 150.0 and (best is None or dist < best[0]):
+                best = (dist, name, cx, cy)
+    if best is not None:
+        return (best[1], best[2], best[3])
+    return ("分类", max(40, bx - 46), min(680, by + 30))
+
+
+def _is_encyclopedia_bar_expanded(frame: np.ndarray) -> bool:
+    """Expanded bottom milestone progress bar fills (380..1160, 640..688) with dark brown."""
+    hsv = cv2.cvtColor(frame[640:688, 380:1160], cv2.COLOR_BGR2HSV)
+    return float(np.mean(hsv[:, :, 2] < 95)) >= 0.55
+
+
+def _is_encyclopedia_top_tab_selected(frame: np.ndarray, tab_x: int) -> bool:
+    """Selected top sub-tab circle shows bright yellow in its lower half (y=45..63, below any 新/gift badge)."""
+    x1 = max(0, tab_x - 14)
+    x2 = min(1280, tab_x + 14)
+    patch = frame[45:63, x1:x2]
+    if patch.size == 0:
+        return False
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    mask = (hsv[:, :, 0] >= 15) & (hsv[:, :, 0] <= 32) & (hsv[:, :, 1] >= 100) & (hsv[:, :, 2] >= 180)
+    return float(np.mean(mask)) >= 0.18
+
+
+def _dismiss_encyclopedia_reward(runtime: Runtime) -> bool:
+    """Dismiss the 获得物品 / 点击屏幕继续 overlay inside 万象收藏."""
+    dismissed = False
+    for _ in range(4):
+        if runtime.stopped:
+            return dismissed
+        frame = runtime.capture()
+        if runtime.find_text(REWARD_POPUP_KEYWORDS, frame=frame) is not None:
+            runtime.click(640, 675, post_delay=0.65)
+            dismissed = True
+            continue
+        break
+    return dismissed
+
+
+@agent_action("maapetit.claim_encyclopedia")
+class ClaimEncyclopediaAction(CustomAction):
+    """Open 万象收藏 via Phone and claim all milestone / collection rewards without clicking orange badges directly."""
+
+    def _claim_collection_value_page(self, runtime: Runtime, badge_tpl: np.ndarray | None) -> int:
+        claimed = 0
+        for _ in range(8):
+            if runtime.stopped:
+                break
+            frame = runtime.capture()
+            if runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame) is not None:
+                break
+            hit = runtime.find_text(("一键领取", "全部领取", "领取全部", "领取奖励", "领取"), roi=(100, 90, 1080, 600), frame=frame)
+            if hit is not None:
+                runtime.click_box(hit.box, post_delay=0.75)
+                _dismiss_encyclopedia_reward(runtime)
+                claimed += 1
+                continue
+            badges = _find_gift_badges_roi(frame, badge_tpl, (80, 90, 1120, 600), threshold=0.76)
+            if badges:
+                bx, by = badges[0]
+                runtime.click(max(60, bx - 24), min(685, by + 20), post_delay=0.75)
+                _dismiss_encyclopedia_reward(runtime)
+                claimed += 1
+                continue
+            break
+
+        for _ in range(3):
+            if runtime.stopped:
+                break
+            frame = runtime.capture()
+            if runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame) is not None:
+                break
+            runtime.click(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], post_delay=0.75)
+        return claimed
+
+    def _claim_category_page(self, runtime: Runtime, badge_tpl: np.ndarray | None) -> int:
+        claimed = 0
+        tried_tabs: list[int] = []
+        tried_group_badges: list[tuple[int, int]] = []
+        expanded_bar_this_tab = False
+        scroll_steps = 0
+        last_scroll_frame: np.ndarray | None = None
+
+        for _ in range(20):
+            if runtime.stopped:
+                break
+            frame = runtime.capture()
+            if runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame) is not None:
+                break
+            if runtime.find_text(REWARD_POPUP_KEYWORDS, frame=frame) is not None:
+                _dismiss_encyclopedia_reward(runtime)
+                continue
+
+            # 1. If the bottom dark milestone bar is expanded and carries any orange gift badge,
+            #    click the golden ticket circle center to the bottom-left of the badge (never the badge!).
+            bar_expanded = _is_encyclopedia_bar_expanded(frame)
+            if bar_expanded:
+                bar_badges = _find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_MILESTONE_BAR_ROI, threshold=0.76)
+                if bar_badges:
+                    bx, by = bar_badges[0]
+                    tx = max(80, bx - 24)
+                    ty = min(690, by + 20)
+                    runtime.click(tx, ty, post_delay=0.8)
+                    _dismiss_encyclopedia_reward(runtime)
+                    claimed += 1
+                    continue
+            else:
+                # Collapsed bottom-left 收集度 capsule: click capsule center (never its top-right badge) to expand.
+                capsule_badges = _find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_CAPSULE_ROI, threshold=0.76)
+                if capsule_badges or (
+                    not expanded_bar_this_tab
+                    and runtime.find_text("收集度", roi=ENCYCLOPEDIA_CAPSULE_ROI, frame=frame) is not None
+                ):
+                    expanded_bar_this_tab = True
+                    runtime.click(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], post_delay=0.65)
+                    continue
+
+            # 2. Check right-side per-group gift icons (x ~= 1140) carrying an orange gift badge.
+            group_badges = _find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_GROUP_GIFT_ROI, threshold=0.76)
+            untried_group = next(
+                (
+                    pt
+                    for pt in group_badges
+                    if all(abs(pt[0] - tb[0]) > 14 or abs(pt[1] - tb[1]) > 14 for tb in tried_group_badges)
+                ),
+                None,
+            )
+            if untried_group is not None:
+                bx, by = untried_group
+                tried_group_badges.append(untried_group)
+                runtime.click(max(1080, bx - 16), min(610, by + 16), post_delay=0.8)
+                _dismiss_encyclopedia_reward(runtime)
+                claimed += 1
+                continue
+
+            # 3. Check top center sub-tab pill for sub-tabs carrying an orange gift badge.
+            #    Offset (-18, +20) lands dead center on the tab icon instead of the overhanging corner badge.
+            top_badges = _find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_TOP_PILL_ROI, threshold=0.76)
+            selected_has_badge = False
+            next_tab: tuple[int, int] | None = None
+            for bx, by in top_badges:
+                tab_x = max(360, bx - 18)
+                tab_y = max(44, min(62, by + 20))
+                if _is_encyclopedia_top_tab_selected(frame, tab_x):
+                    selected_has_badge = True
+                    continue
+                if all(abs(tab_x - tx) > 22 for tx in tried_tabs):
+                    next_tab = (tab_x, tab_y)
+                    break
+
+            if next_tab is not None:
+                tried_tabs.append(next_tab[0])
+                tried_group_badges.clear()
+                expanded_bar_this_tab = False
+                scroll_steps = 0
+                last_scroll_frame = None
+                runtime.click(next_tab[0], next_tab[1], post_delay=0.85)
+                continue
+
+            # 4. If the currently active sub-tab still has a badge after checking the bottom bar,
+            #    scroll down to reveal any off-screen per-group gift icons.
+            if selected_has_badge and scroll_steps < 4 and _frame_changed(last_scroll_frame, frame, (60, 85, 1130, 520)):
+                last_scroll_frame = frame
+                runtime.swipe(640, 500, 640, 220, duration_ms=350, post_delay=0.6)
+                scroll_steps += 1
+                tried_group_badges.clear()
+                continue
+
+            break
+
+        # Return to 万象收藏 main desk screen via top-right return arrow.
+        for _ in range(3):
+            if runtime.stopped:
+                break
+            frame = runtime.capture()
+            if runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame) is not None:
+                break
+            runtime.click(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], post_delay=0.8)
+        return claimed
+
+    def run(self, context, argv):
+        runtime = Runtime(context, allow_background=True)
+        badge_tpl = _load_bgr("ui/gift_badge.png")
+        runtime.log("开始执行【领取万象收藏】……")
+
+        claimed = 0
+        frame = runtime.capture()
+        in_main = runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame) is not None
+        in_category = (
+            not in_main
+            and runtime.find_text(ENCYCLOPEDIA_CATEGORY_KEYWORDS, roi=(70, 15, 220, 75), frame=frame) is not None
+            and (
+                _is_encyclopedia_bar_expanded(frame)
+                or runtime.find_text("收集度", roi=ENCYCLOPEDIA_CAPSULE_ROI, frame=frame) is not None
+            )
+        )
+
+        if in_category:
+            claimed += self._claim_category_page(runtime, badge_tpl)
+            frame = runtime.capture()
+            in_main = runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame) is not None
+
+        if not in_main:
+            if not _ensure_phone_open(runtime):
+                runtime.log("未能打开手机界面，跳过领取万象收藏。")
+                return False
+            if runtime.click_text("万象收藏", roi=PHONE_APPS_ROI, post_delay=1.0) is None:
+                runtime.log("未在手机界面识别到「万象收藏」，已安全返回。")
+                _finish_phone_subpage(runtime)
+                return False
+            if runtime.wait_for_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, timeout=4.5) is None:
+                runtime.log("未能进入万象收藏界面，已安全返回。")
+                _finish_phone_subpage(runtime)
+                return False
+
+        tried_main_targets: set[str] = set()
+        for _ in range(8):
+            if runtime.stopped:
+                return False
+            frame = runtime.capture()
+            if runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame) is None:
+                runtime.click(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], post_delay=0.8)
+                continue
+            badges = _find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_MAIN_BADGE_ROI, threshold=0.76)
+            next_target: tuple[str, int, int] | None = None
+            for bx, by in badges:
+                name, tx, ty = _encyclopedia_main_target(bx, by)
+                key = f"{name}:{tx // 20}:{ty // 20}"
+                if key not in tried_main_targets:
+                    tried_main_targets.add(key)
+                    next_target = (name, tx, ty)
+                    break
+            if next_target is None:
+                break
+
+            name, tx, ty = next_target
+            runtime.click(tx, ty, post_delay=0.95)
+            if name == "当前收藏值":
+                claimed += self._claim_collection_value_page(runtime, badge_tpl)
+            else:
+                claimed += self._claim_category_page(runtime, badge_tpl)
+
+        _finish_phone_subpage(runtime)
+        runtime.log(f"【领取万象收藏】完成：共领取 {claimed} 项收藏奖励。")
         return True

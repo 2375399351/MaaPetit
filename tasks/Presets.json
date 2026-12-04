@@ -19,6 +19,10 @@
           "enabled": true
         },
         {
+          "name": "claim_encyclopedia",
+          "enabled": true
+        },
+        {
           "name": "close_game",
           "enabled": false
         }

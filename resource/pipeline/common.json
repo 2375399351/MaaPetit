@@ -160,6 +160,13 @@
     "custom_action_param": {},
     "timeout": 120000
   },
+  "MaaPetit_ClaimEncyclopedia": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.claim_encyclopedia",
+    "custom_action_param": {},
+    "timeout": 120000
+  },
   "MaaPetit_ClaimBazaarDaily": {
     "recognition": "DirectHit",
     "action": "Custom",

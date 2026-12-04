@@ -124,6 +124,19 @@
       ]
     },
     {
+      "name": "claim_encyclopedia",
+      "label": "领取万象收藏",
+      "description": "从手机打开万象收藏，自动识别带橙色礼物角标的分类、子标签、底部收集度里程碑与当前收藏值，点击对应按钮中心安全领取全部奖励。",
+      "group": [
+        "routine"
+      ],
+      "default_check": true,
+      "entry": "MaaPetit_ClaimEncyclopedia",
+      "controller": [
+        "petit_windows"
+      ]
+    },
+    {
       "name": "claim_bazaar_daily",
       "label": "星空街市 · 每日交游领奖",
       "description": "在星空街市打开「街市导览」后运行，自动点击「每日交游」下所有可领取的街乐果冻奖励。",
