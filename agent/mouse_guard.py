@@ -51,6 +51,10 @@ _WAIT_OBJECT_0 = 0x0000_0000
 _CREATE_NO_WINDOW = 0x0800_0000
 _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 _MOUSE_VKS = (0x01, 0x02, 0x04, 0x05, 0x06)  # L, R, M, X1, X2
+_MODIFIER_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C)  # Shift, Ctrl, Alt, LWin, RWin
+_FOCUS_IDLE_SELF_MS = 400
+_FOCUS_IDLE_OTHER_MS = 1000
+_FOCUS_IDLE_MAX_WAIT_S = 8.0
 
 _SM_XVIRTUALSCREEN = 76
 _SM_YVIRTUALSCREEN = 77
@@ -100,6 +104,10 @@ def _make_win32_apis():
     u32.GetClipCursor.restype = wintypes.BOOL
     u32.GetSystemMetrics.argtypes = [ctypes.c_int]
     u32.GetSystemMetrics.restype = ctypes.c_int
+    u32.GetForegroundWindow.argtypes = []
+    u32.GetForegroundWindow.restype = wintypes.HWND
+    u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    u32.GetWindowThreadProcessId.restype = wintypes.DWORD
 
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.GetTickCount.argtypes = []
@@ -159,6 +167,65 @@ def _any_mouse_button_down(u32) -> bool:
         if (u32.GetAsyncKeyState(vk) & 0x8000) != 0:
             return True
     return False
+
+
+def _any_modifier_down(u32) -> bool:
+    for vk in _MODIFIER_VKS:
+        if (u32.GetAsyncKeyState(vk) & 0x8000) != 0:
+            return True
+    return False
+
+
+def _is_host_client_foreground(u32) -> bool:
+    fg = int(u32.GetForegroundWindow() or 0)
+    if not fg:
+        return False
+    pid = wintypes.DWORD(0)
+    u32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+    return int(pid.value) in (os.getpid(), os.getppid())
+
+
+def yield_for_user_idle(
+    *,
+    stopped=None,
+    ready=None,
+    game_foreground=None,
+    self_idle_ms: int = _FOCUS_IDLE_SELF_MS,
+    other_idle_ms: int = _FOCUS_IDLE_OTHER_MS,
+    max_wait_s: float = _FOCUS_IDLE_MAX_WAIT_S,
+) -> bool:
+    """Wait for a natural keyboard/mouse pause before a brief focus pulse.
+
+    Uses a shorter pause (400ms) when the user is on MaaPetit itself, and a
+    longer pause (1000ms) when the user is typing/working in another app so
+    active typing or IME candidate selection is not interrupted.
+    """
+    pair = _apis()
+    if pair is None:
+        return True
+    u32, k32 = pair
+    deadline = wall_time.monotonic() + max(0.0, float(max_wait_s))
+    release_deadline = deadline + 2.0
+    while True:
+        if stopped and stopped():
+            return False
+        if ready is not None and not ready():
+            return False
+        if game_foreground is not None and game_foreground():
+            return True
+        now = wall_time.monotonic()
+        busy_keys = _any_mouse_button_down(u32) or _any_modifier_down(u32)
+        if not busy_keys:
+            threshold_ms = self_idle_ms if _is_host_client_foreground(u32) else other_idle_ms
+            age_ms = _last_input_age_ms(u32, k32)
+            if age_ms is None or age_ms >= threshold_ms:
+                return True
+            if now >= deadline:
+                return True
+        elif now >= release_deadline:
+            return True
+        if not _sleep_checked(0.04, stopped, ready):
+            return False
 
 
 def _cursor_point(u32) -> tuple[int, int] | None:

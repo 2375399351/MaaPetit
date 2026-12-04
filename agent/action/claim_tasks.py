@@ -160,7 +160,7 @@ def _dismiss_reward_popup(runtime: Runtime, screen_anchor: tuple[str, ...], anch
 
 
 def _ensure_phone_open(runtime: Runtime) -> bool:
-    """Ensure the in-game Phone menu is open (background priority: key -> Alt+HUD click -> brief-focus fallback)."""
+    """Ensure the in-game Phone menu is open (background: invisible Esc -> idle-yielded brief-focus Esc)."""
     for attempt in range(4):
         if runtime.stopped:
             return False
@@ -171,13 +171,11 @@ def _ensure_phone_open(runtime: Runtime) -> bool:
             if not runtime._use_background_input():
                 runtime.press_key(27, post_delay=0.8)
             elif attempt == 0:
-                # Tier 1: invisible background Esc key.
-                runtime.press_key(27, post_delay=0.55)
-            elif attempt == 1:
-                # Tier 2: zero-focus-steal window-scoped Alt + borrowed-cursor click on top-left [Esc] icon.
-                runtime.click(HUD_PHONE_BTN_PT[0], HUD_PHONE_BTN_PT[1], post_delay=0.75, hold_alt=True)
+                # Try invisible background Esc first (zero focus / zero cursor borrow).
+                runtime.press_key(27, post_delay=0.35)
             else:
-                # Tier 3 (lowest priority): brief focus pulse + restore user's foreground window.
+                # 3D locked-cursor mode ignores background keys: wait for user keyboard/mouse pause,
+                # pulse Esc briefly (~0.3s), and immediately restore the user's foreground window.
                 runtime.press_key(27, post_delay=0.8, allow_brief_focus=True)
             continue
         # Some other sub-page is open: close via top-right X or Esc.
@@ -186,7 +184,7 @@ def _ensure_phone_open(runtime: Runtime) -> bool:
         if pt is not None:
             runtime.click(pt[0], pt[1], post_delay=0.7)
         else:
-            runtime.press_key(27, post_delay=0.7, allow_brief_focus=(attempt >= 2))
+            runtime.press_key(27, post_delay=0.7, allow_brief_focus=(attempt >= 1))
     return _is_phone_open(runtime, runtime.capture())
 
 
@@ -212,6 +210,26 @@ def _return_to_main_hud(runtime: Runtime) -> bool:
         else:
             runtime.press_key(27, post_delay=0.65)
     return _is_main_hud(runtime, runtime.capture())
+
+
+def _finish_phone_subpage(runtime: Runtime) -> bool:
+    """Close the active sub-page; in background mode stay on Phone so chained tasks need 0 focus flashes."""
+    if not runtime._use_background_input():
+        return _return_to_main_hud(runtime)
+    close_tpl = _load_bgr("ui/close_x.png")
+    for _ in range(4):
+        if runtime.stopped:
+            return False
+        frame = runtime.capture()
+        if _is_phone_open(runtime, frame) or _is_main_hud(runtime, frame):
+            return True
+        pt = _match_template_center(frame, close_tpl, CLOSE_X_ROI, threshold=0.78)
+        if pt is not None:
+            runtime.click(pt[0], pt[1], post_delay=0.65)
+        else:
+            runtime.click(CLOSE_X_FALLBACK[0], CLOSE_X_FALLBACK[1], post_delay=0.65)
+    frame = runtime.capture()
+    return _is_phone_open(runtime, frame) or _is_main_hud(runtime, frame)
 
 
 def _is_card_claimed(frame: np.ndarray, cx: int, cy: int) -> bool:
@@ -259,7 +277,7 @@ class ClaimMailAction(CustomAction):
             runtime.click(mail_pt[0], mail_pt[1], post_delay=0.9)
             if runtime.wait_for_text(("飞件箱", "日常飞件", "系统飞件"), roi=(20, 15, 480, 120), timeout=4.0) is None:
                 runtime.log("未检测到飞件箱界面，已安全返回。")
-                _return_to_main_hud(runtime)
+                _finish_phone_subpage(runtime)
                 return False
 
         claimed_tabs: list[str] = []
@@ -281,7 +299,7 @@ class ClaimMailAction(CustomAction):
                 # Confirm deletion dialog if present
                 runtime.click_text(("确认", "确定"), roi=(380, 320, 520, 260), post_delay=0.5)
 
-        _return_to_main_hud(runtime)
+        _finish_phone_subpage(runtime)
         suffix = "（并清理已读）" if delete_read else ""
         runtime.log(f"【领取飞件箱】完成：已处理 {' / '.join(claimed_tabs)}{suffix}。")
         return True
@@ -340,27 +358,23 @@ class ClaimEventsAction(CustomAction):
         frame = runtime.capture()
         in_events = runtime.find_text("活动中心", roi=EVENTS_HEADER_ROI, frame=frame) is not None
         if not in_events:
-            # Official HUD shortcut: F2 (VK 113) or Alt+click top-right 活动中心 icon.
-            if _is_main_hud(runtime, frame):
-                if runtime._use_background_input():
-                    runtime.press_key(113, post_delay=0.6)
-                    if runtime.find_text("活动中心", roi=EVENTS_HEADER_ROI) is None:
-                        hud_hit = runtime.find_text("活动中心", roi=(880, 0, 260, 100), frame=frame)
-                        if hud_hit is not None:
-                            runtime.click(hud_hit.center[0], max(32, hud_hit.center[1] - 20), post_delay=0.8, hold_alt=True)
-                else:
-                    runtime.press_key(113, post_delay=1.0)
-            if runtime.wait_for_text("活动中心", roi=EVENTS_HEADER_ROI, timeout=2.5) is None:
+            opened_via_shortcut = False
+            # In foreground on 3D HUD, use F2 directly; in background (or when Phone is already open),
+            # relay straight through the Phone screen so chained tasks need 0 focus flashes.
+            if not runtime._use_background_input() and _is_main_hud(runtime, frame):
+                runtime.press_key(113, post_delay=1.0)
+                opened_via_shortcut = runtime.wait_for_text("活动中心", roi=EVENTS_HEADER_ROI, timeout=2.5) is not None
+            if not opened_via_shortcut:
                 if not _ensure_phone_open(runtime):
                     runtime.log("未能打开手机界面，跳过活动中心。")
                     return False
                 if runtime.click_text("活动中心", roi=PHONE_APPS_ROI, post_delay=1.0) is None:
                     runtime.log("未在手机界面识别到「活动中心」，已安全返回。")
-                    _return_to_main_hud(runtime)
+                    _finish_phone_subpage(runtime)
                     return False
                 if runtime.wait_for_text("活动中心", roi=EVENTS_HEADER_ROI, timeout=4.5) is None:
                     runtime.log("未能进入活动中心，已安全返回。")
-                    _return_to_main_hud(runtime)
+                    _finish_phone_subpage(runtime)
                     return False
 
         total_claimed = 0
@@ -404,7 +418,7 @@ class ClaimEventsAction(CustomAction):
                 total_claimed += self._claim_safe_buttons(runtime)
                 frame = runtime.capture()
 
-        _return_to_main_hud(runtime)
+        _finish_phone_subpage(runtime)
         runtime.log(f"【活动中心签到与领奖】完成：共触发安全领奖/签到 {total_claimed} 次。")
         return True
 
@@ -420,13 +434,15 @@ class ClaimBazaarDailyAction(CustomAction):
         frame = runtime.capture()
         in_guide = runtime.find_text(("街市导览", "每日交游"), roi=(20, 15, 420, 260), frame=frame) is not None
         if not in_guide:
+            # If a previous task left Phone open for relay, close it in background to reveal 3D HUD.
+            if _is_phone_open(runtime, frame):
+                _return_to_main_hud(runtime)
+                frame = runtime.capture()
             # In 星空街市, 街市导览 is on the top-right HUD ([F5] 街市导览).
             hud_hit = runtime.find_text("街市导览", roi=(1060, 0, 180, 100), frame=frame)
             if hud_hit is not None:
                 if runtime._use_background_input():
-                    runtime.press_key(116, post_delay=0.55)
-                    if runtime.find_text(("街市导览", "每日交游"), roi=(20, 15, 420, 260)) is None:
-                        runtime.click(hud_hit.center[0], max(32, hud_hit.center[1] - 20), post_delay=0.8, hold_alt=True)
+                    runtime.press_key(116, post_delay=0.35)
                     if runtime.find_text(("街市导览", "每日交游"), roi=(20, 15, 420, 260)) is None:
                         runtime.press_key(116, post_delay=0.85, allow_brief_focus=True)
                 else:
@@ -525,14 +541,16 @@ class ClaimFootprintsAction(CustomAction):
         frame = runtime.capture()
         in_fp = runtime.find_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, frame=frame) is not None
         if not in_fp:
-            if _is_main_hud(runtime, frame) and not runtime._use_background_input():
+            opened_via_shortcut = False
+            if not runtime._use_background_input() and _is_main_hud(runtime, frame):
                 runtime.press_key(ord("L"), post_delay=0.9)
-            if runtime.wait_for_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, timeout=2.0) is None:
+                opened_via_shortcut = runtime.wait_for_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, timeout=2.0) is not None
+            if not opened_via_shortcut:
                 if _ensure_phone_open(runtime):
                     runtime.click_text("络米足迹", roi=PHONE_APPS_ROI, post_delay=1.0)
             if runtime.wait_for_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, timeout=4.0) is None:
                 runtime.log("未能打开「足迹手册」，已安全返回。")
-                _return_to_main_hud(runtime)
+                _finish_phone_subpage(runtime)
                 return False
 
         claimed = 0
@@ -620,7 +638,7 @@ class ClaimFootprintsAction(CustomAction):
             target_y = min(690, by + 20)
             runtime.click(target_x, target_y, post_delay=0.75)
 
-        _return_to_main_hud(runtime)
+        _finish_phone_subpage(runtime)
         runtime.log(f"【领取足迹手册】完成：共领取 {claimed} 项足迹奖励。")
         return True
 
@@ -814,7 +832,7 @@ class RedeemCodesAction(CustomAction):
                 runtime.click(gear_pt[0], gear_pt[1], post_delay=0.9)
                 if runtime.wait_for_text("设置", roi=SETTINGS_HEADER_ROI, timeout=4.0) is None:
                     runtime.log("未能进入设置界面，已安全返回。")
-                    _return_to_main_hud(runtime)
+                    _finish_phone_subpage(runtime)
                     return False
 
             # Click Account tab (5th icon in top-center pill)
@@ -824,7 +842,7 @@ class RedeemCodesAction(CustomAction):
                 runtime.click(acct_pt[0], acct_pt[1], post_delay=0.75)
                 if runtime.wait_for_text("前往兑换", roi=REDEEM_GO_ROI, timeout=3.5) is None:
                     runtime.log("未在设置→账号页找到「前往兑换」，已安全返回。")
-                    _return_to_main_hud(runtime)
+                    _finish_phone_subpage(runtime)
                     return False
 
         # 2. Redeem each code sequentially using the built-in paste button (IME-safe!).
@@ -901,6 +919,6 @@ class RedeemCodesAction(CustomAction):
         if modal_open:
             runtime.click(REDEEM_MODAL_CLOSE_PT[0], REDEEM_MODAL_CLOSE_PT[1], post_delay=0.5)
 
-        _return_to_main_hud(runtime)
+        _finish_phone_subpage(runtime)
         runtime.log(f"【兑换码兑换】完成：共提交 {len(codes)} 个，成功 {succeeded} 个（奖励请前往飞件箱领取）。")
         return True

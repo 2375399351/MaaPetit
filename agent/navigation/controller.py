@@ -437,10 +437,20 @@ class ForegroundInput:
         return int(self.user32.GetForegroundWindow() or 0) == int(target_hwnd)
 
     def pulse_key_brief_focus(self, key: int) -> bool:
-        """Briefly focus the game window (~0.3s) to send a 3D hotkey, then reliably restore the user's window."""
+        """Wait for a natural keyboard/mouse pause, briefly focus (~0.3s) to send a 3D hotkey, then restore focus."""
         if type(key) is not int or not 0 < key < 256:
             raise NavigationError("按键参数无效。")
         if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
+            return False
+        if self.foreground():
+            return bool(self.controller.post_click_key(key).wait().succeeded)
+
+        from mouse_guard import yield_for_user_idle
+        if not yield_for_user_idle(
+            stopped=self.stopped,
+            ready=self.capturable,
+            game_foreground=self.foreground,
+        ):
             return False
         if self.foreground():
             return bool(self.controller.post_click_key(key).wait().succeeded)
