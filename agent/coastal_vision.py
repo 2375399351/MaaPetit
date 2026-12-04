@@ -489,14 +489,15 @@ def anchor_still_stuck(
     curr: np.ndarray,
     ocean_side: str,
 ) -> tuple[bool, float, int]:
-    """Long-baseline visual progress check immune to wave shimmer, camera wiggle, and diagonal wall slides.
+    """Long-baseline visual progress check immune to smooth sand, wave shimmer, and yaw wiggle.
 
-    Matches a shore-side texture patch from `anchor` (captured ~1.5s earlier) inside a
-    wide horizontal/vertical search window (`+-170 px X, +-130 px Y` in 1280x720) on `curr`.
-    - When genuinely walking down the coast for 1.5s, shore scenery scrolls `>= 100 px`
-      vertically off the window (`0/16` false positives across real patrol footage).
-    - When stuck against a pier or sliding back-and-forth along a diagonal boulder wall,
-      the exact same rocks/bushes/pier stay inside the window (`score >= 0.78`, `|dy| <= 75 px`).
+    Matches a shore-side textured patch from `anchor` (captured ~2.2s earlier) inside a wide
+    horizontal search window (`+-170 px X`, `+-110 px Y` in 1280x720) on `curr`:
+    - Requires real vertical texture (`mean(|Sobel_y|) >= 12.0`), rejecting featureless vertical
+      sandy beach stripes (`Sobel_y ~ 4..8`) while strongly matching piers (`~25`) and boulders (`~25`).
+    - Normal forward walking (`W`) scrolls scenery `+80..+140 px` downward in `2.2s`; genuine
+      stalls or sideways diagonal wall sliding keep vertical scroll tiny (`|dy| <= 28 px`,
+      `score >= 0.78`).
 
     Returns `(is_stuck, match_score, dy_px_1280)`.
     """
@@ -511,10 +512,14 @@ def anchor_still_stuck(
     tx0 = 400 if ocean_side == "left" else 110
     ty0, tw, th = 105, 130, 110
     tpl = ag[ty0 : ty0 + th, tx0 : tx0 + tw]
-    if float(np.std(tpl)) < 12.0:
+    if float(np.std(tpl)) < 14.0:
+        return (False, 0.0, 0)
+    # Reject smooth featureless vertical sand stripes (which self-match along Y even while walking).
+    sobel_y = float(np.mean(np.abs(cv2.Sobel(tpl, cv2.CV_32F, 0, 1, ksize=3))))
+    if sobel_y < 12.0:
         return (False, 0.0, 0)
 
-    pad_x, pad_y = 85, 65
+    pad_x, pad_y = 85, 55
     sx0, sy0 = max(0, tx0 - pad_x), max(0, ty0 - pad_y)
     sx1, sy1 = min(640, tx0 + tw + pad_x), min(360, ty0 + th + pad_y)
     search = cg[sy0:sy1, sx0:sx1]
@@ -522,7 +527,7 @@ def anchor_still_stuck(
     _, mv, _, ml = cv2.minMaxLoc(res)
     score = float(mv)
     dy_1280 = ((sy0 + int(ml[1])) - ty0) * 2
-    stuck = score >= 0.78 and abs(dy_1280) <= 75
+    stuck = score >= 0.78 and abs(dy_1280) <= 28
     return (stuck, score, dy_1280)
 
 
