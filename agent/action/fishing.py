@@ -21,102 +21,30 @@ Built on verified 《星布谷地》 fishing mechanics (referencing `mywen35-bee
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
-import re
 
 from maa.custom_action import CustomAction
 
 from client_config import parse_custom_param
 from daily.exploration import DialogueDetector
 from daily.runtime import Runtime
-from fishing_vision import BiteHit, FishingVision, run_reel_loop, set_left_hold as _set_left_hold
+from fishing_vision import (
+    BAG_FULL_KEYWORDS,
+    BiteHit,
+    CATCH_TOAST_ROI,
+    CENTER_TOAST_ROI,
+    DIALOGUE_TEXT_ROI,
+    FishingVision,
+    MAX_EAT_ATTEMPTS,
+    NO_STAMINA_KEYWORDS,
+    REJECT_CAST_KEYWORDS,
+    extract_catch_name,
+    format_harvest_summary,
+    run_reel_loop,
+    set_left_hold as _set_left_hold,
+)
 from food_vision import FoodVision, VK_Z
 from registration import agent_action
 from task_control import task_time
-
-
-BAG_FULL_KEYWORDS = ("背包已满", "背包空间不足", "背包满了", "鱼竿损坏", "工具耐久", "鱼饵不足", "没有鱼饵")
-NO_STAMINA_KEYWORDS = ("没有力气", "无法使用工具", "食用食物", "体力不足", "饱食度不足")
-REJECT_CAST_KEYWORDS = ("离水面近一点", "无法钓鱼", "不可钓鱼", "不能钓鱼", "太远")
-
-CENTER_TOAST_ROI = (260, 110, 760, 250)
-# Left-side item gain toast (scaled 2/3 from 1920x1080 verified HUD region + padding).
-CATCH_TOAST_ROI = (55, 380, 220, 68)
-# Cream dialogue text body for first-time / special catch announcements.
-DIALOGUE_TEXT_ROI = (370, 540, 530, 128)
-
-MAX_EAT_ATTEMPTS = 2
-
-_BRACKET_NAME_RE = re.compile(r"[「『【《]([^」』】》\s]{1,12})[」』】》]")
-_LEADING_PREFIX_RE = re.compile(r"^(?:恭喜)?(?:获得了?|钓到了?|钓上了?|捕获了?|[+＋]\s*\d+)\s*")
-_TRAILING_QTY_RE = re.compile(r"\s*(?:[xX×*＋+]\s*\d+|\d+\s*[条尾个只份])+$")
-_NON_NAME_CHARS_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9·•\-]")
-_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-_HARVEST_IGNORE_SUBSTRINGS = (
-    "点击",
-    "继续",
-    "屏幕",
-    "空白",
-    "背包",
-    "力气",
-    "工具",
-    "食物",
-    "烹饪",
-    "摇树",
-    "新纪录",
-    "新记录",
-    "尺寸",
-    "厘米",
-    "图鉴",
-    "足迹",
-    "经验",
-    "首次",
-    "第一次",
-)
-
-
-def extract_catch_name(texts: Iterable[str], *, dialogue_only: bool = False) -> str | None:
-    """Extract a clean fish/item name from catch dialogue or left-HUD gain toast OCR lines."""
-    lines = [t.strip() for t in texts if isinstance(t, str) and t.strip()]
-    if not lines:
-        return None
-
-    # 1. Prefer explicit bracketed item names in new-catch dialogue (e.g. `钓到了「花鳉」！`).
-    joined = " ".join(lines)
-    bracket_match = _BRACKET_NAME_RE.search(joined)
-    if bracket_match:
-        candidate = _NON_NAME_CHARS_RE.sub("", bracket_match.group(1))
-        if 1 <= len(candidate) <= 10 and _CJK_RE.search(candidate):
-            if not any(bad in candidate for bad in _HARVEST_IGNORE_SUBSTRINGS):
-                return candidate
-
-    # 2. Parse short toast lines (e.g. `花鳉 ×1`, `获得 蓝鳍鱼`).
-    # For narrative dialogue bubbles (`dialogue_only=True`), require an explicit catch prefix
-    # so partial typing fragments like `哇` or `好大一条` are never mistaken for fish names.
-    for raw in lines:
-        has_prefix = _LEADING_PREFIX_RE.search(raw) is not None
-        if dialogue_only and not has_prefix:
-            continue
-        cleaned = _LEADING_PREFIX_RE.sub("", raw)
-        cleaned = _TRAILING_QTY_RE.sub("", cleaned)
-        cleaned = _NON_NAME_CHARS_RE.sub("", cleaned)
-        if not (1 <= len(cleaned) <= 10) or not _CJK_RE.search(cleaned):
-            continue
-        if any(bad in cleaned for bad in _HARVEST_IGNORE_SUBSTRINGS):
-            continue
-        return cleaned
-    return None
-
-
-def format_harvest_summary(counts: Counter[str], total_catches: int) -> str:
-    """Format caught fish counts into a concise human-readable log summary."""
-    if not counts:
-        return ""
-    body = "、".join(f"{name} ×{cnt}" for name, cnt in counts.most_common())
-    named_total = sum(counts.values())
-    if total_catches > named_total:
-        return f"{body}（未识别名称 ×{total_catches - named_total}）"
-    return body
 
 
 @agent_action("maapetit.fishing")

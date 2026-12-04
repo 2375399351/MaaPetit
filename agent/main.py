@@ -22,6 +22,7 @@ from maa.toolkit import Toolkit
 
 import agent.action.claim_tasks
 import agent.action.close_game
+import agent.action.coastal_fishing
 import agent.action.daily_config
 import agent.action.daily_tasks
 import agent.action.exploration

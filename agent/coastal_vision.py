@@ -1,0 +1,543 @@
+"""Registration-free OpenCV vision helpers for top-down coastal patrol fishing.
+
+Provides four geometry- and optics-based detectors normalized to 1280x720:
+1. `segment_open_ocean`: Segments deep fish-bearing ocean (strongly red-absorbed
+   high-saturation cyan-blue water) while rejecting shallow green coral flats,
+   dry/wet beach sand, rocks, and wooden piers.
+2. `analyze_coastline`: Tracks the shoreline drop-off boundary on either side
+   (`"left"` or `"right"`) and computes a pure-pursuit lookahead steering error
+   so the character walks smoothly along curved coasts and shoals.
+3. `detect_fish_shadows`: Finds dark single-fish silhouettes and fish schools
+   inside the open ocean via local green-channel background subtraction.
+4. `detect_cast_reticle`: Locates the held-LMB cast target indicator using
+   high-pass bobber template matching + elliptical ring continuity to classify
+   `"hit"` (solid glowing ring locked onto fish), `"miss"` (dashed ring on open
+   water), or `"red"` (invalid hollow red ring on land).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from daily.runtime import RESOURCE
+
+
+COAST_RED_LINE_ROI = (80, 100, 1120, 480)
+PLAYER_SCREEN_CENTER = (640.0, 420.0)
+
+_BOBBER_SCALES = (0.86, 0.94, 1.0, 1.08, 1.16)
+_BOBBER_MATCH_THRESHOLD = 0.56
+_ELLIPSE_THETAS = np.linspace(0.0, 2.0 * np.pi, 72, endpoint=False, dtype=np.float32)
+_ELLIPSE_COS = np.cos(_ELLIPSE_THETAS)
+_ELLIPSE_SIN = np.sin(_ELLIPSE_THETAS)
+_RED_THETAS = np.linspace(0.0, 2.0 * np.pi, 36, endpoint=False, dtype=np.float32)
+_RED_COS = np.cos(_RED_THETAS)
+_RED_SIN = np.sin(_RED_THETAS)
+
+
+@dataclass(frozen=True)
+class CoastlineState:
+    ocean_side: str  # "left" | "right"
+    ocean_ratio: float
+    ahead_x: float | None
+    side_x: float | None
+    steer_err_x: float | None  # >0: steer right, <0: steer left
+    ahead_rows: int
+    side_rows: int
+    has_ahead_coast: bool
+
+
+@dataclass(frozen=True)
+class FishShadow:
+    cx: float
+    cy: float
+    area_px: int
+    peak_contrast: float
+    box: tuple[int, int, int, int]
+    dist_to_player: float
+
+
+@dataclass(frozen=True)
+class CastReticle:
+    state: str  # "hit" | "miss" | "red"
+    cx: int
+    cy: int
+    score: float
+    coverage: float
+    transitions: int
+    inner_bright: int
+
+
+def build_hud_mask(h: int, w: int) -> np.ndarray:
+    """Mask static HUD corners in 1280x720 (Esc/top bar, quest tracker, Q/C/Enter, Z/Tab)."""
+    hud = np.zeros((h, w), dtype=np.uint8)
+    hud[:90, :] = 255
+    hud[:245, :235] = 255
+    hud[615:, :215] = 255
+    hud[520:, 960:] = 255
+    return hud
+
+
+def whiteness_highpass(bgr: np.ndarray) -> np.ndarray:
+    """Extract sharp white outlines invariant to cyan surf waves and deep-water gradients."""
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    v = hsv[:, :, 2].astype(np.float32)
+    s = hsv[:, :, 1].astype(np.float32)
+    wmap = np.clip(v - 0.45 * s, 0.0, 255.0)
+    bg = cv2.GaussianBlur(wmap, (0, 0), sigmaX=5.0, sigmaY=5.0)
+    return np.clip(wmap - bg, 0.0, 255.0).astype(np.uint8)
+
+
+def segment_open_ocean(bgr: np.ndarray) -> np.ndarray:
+    """Return binary uint8 mask (0/255) of deep fish-bearing ocean water.
+
+    Deep ocean strongly absorbs red light (R <= 14, S >= 225, H in [93, 112], V >= 76),
+    cleanly separating unwalkable deep water from shallow green coral shoals, wet/dry
+    beach sand, boulders, and wooden pier structures. Interior holes (fish silhouettes
+    and cast reticles surrounded by deep water) are filled without bridging onto sand.
+    """
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    r = bgr[:, :, 2]
+    core = (
+        (hsv[:, :, 0] >= 93)
+        & (hsv[:, :, 0] <= 112)
+        & (hsv[:, :, 1] >= 225)
+        & (hsv[:, :, 2] >= 76)
+        & (r <= 14)
+    ).astype(np.uint8) * 255
+
+    core = cv2.morphologyEx(
+        core, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    )
+
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(core)
+    ocean = np.zeros_like(core)
+    for lbl in range(1, num):
+        if stats[lbl, cv2.CC_STAT_AREA] >= 8000:
+            ocean[labels == lbl] = 255
+
+    ocean = cv2.morphologyEx(
+        ocean, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31))
+    )
+
+    # Fill enclosed interior holes (fish shadows, reticles, small wave foam spots).
+    inv = cv2.bitwise_not(ocean)
+    num_h, lbl_h, st_h, _ = cv2.connectedComponentsWithStats(inv)
+    fh, fw = bgr.shape[:2]
+    for lbl in range(1, num_h):
+        if st_h[lbl, cv2.CC_STAT_AREA] <= 25000:
+            x, y, bw, bh, _ = st_h[lbl]
+            if x > 0 and y > 0 and x + bw < fw and y + bh < fh:
+                ocean[lbl_h == lbl] = 255
+    return ocean
+
+
+def detect_ocean_side(bgr: np.ndarray, ocean_mask: np.ndarray | None = None) -> str | None:
+    """Infer whether deep ocean lies on the `"left"` or `"right"` half of the screen."""
+    ocean = segment_open_ocean(bgr) if ocean_mask is None else ocean_mask
+    band = ocean[110:600, :]
+    mid = band.shape[1] // 2
+    left_ratio = float(np.mean(band[:, :mid] > 0))
+    right_ratio = float(np.mean(band[:, mid:] > 0))
+    if max(left_ratio, right_ratio) < 0.04:
+        return None
+    if abs(left_ratio - right_ratio) < 0.02:
+        return "left" if left_ratio >= right_ratio else "right"
+    return "left" if left_ratio > right_ratio else "right"
+
+
+def analyze_coastline(
+    bgr: np.ndarray,
+    ocean_side: str,
+    *,
+    desired_offset_px: float = 140.0,
+    ocean_mask: np.ndarray | None = None,
+) -> CoastlineState:
+    """Measure the shoreline drop-off boundary and compute pure-pursuit steering error.
+
+    When `ocean_side == "left"`, we trace the rightmost deep-ocean pixel per row and
+    steer so the boundary stays near `x = 640 - desired_offset_px`.
+    When `ocean_side == "right"`, we trace the leftmost deep-ocean pixel per row and
+    steer so the boundary stays near `x = 640 + desired_offset_px`.
+    In both orientations, `steer_err_x > 0` means yaw right (`dx > 0`) and
+    `steer_err_x < 0` means yaw left (`dx < 0`).
+    """
+    ocean = segment_open_ocean(bgr) if ocean_mask is None else ocean_mask
+    fh, fw = ocean.shape[:2]
+    ocean_ratio = float(np.mean(ocean[110:600, :] > 0))
+
+    # Select connected ocean component(s) belonging to the active coast side.
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(ocean)
+    side_ocean = np.zeros_like(ocean)
+    for lbl in range(1, num):
+        if stats[lbl, cv2.CC_STAT_AREA] < 8000:
+            continue
+        x0 = stats[lbl, cv2.CC_STAT_LEFT]
+        x1 = x0 + stats[lbl, cv2.CC_STAT_WIDTH]
+        if ocean_side == "left" and x0 < fw // 2:
+            side_ocean[labels == lbl] = 255
+        elif ocean_side == "right" and x1 > fw // 2:
+            side_ocean[labels == lbl] = 255
+
+    ahead_xs: list[float] = []
+    side_xs: list[float] = []
+    for y in range(140, 500, 10):
+        row = side_ocean[y, :]
+        xs = np.nonzero(row)[0]
+        if xs.size < 25:
+            continue
+        edge_x = float(xs[-1]) if ocean_side == "left" else float(xs[0])
+        if y <= 330:
+            ahead_xs.append(edge_x)
+        elif y >= 360:
+            side_xs.append(edge_x)
+
+    ahead_x = float(np.median(ahead_xs)) if len(ahead_xs) >= 3 else None
+    side_x = float(np.median(side_xs)) if len(side_xs) >= 3 else None
+
+    side_sign = 1.0 if ocean_side == "left" else -1.0
+    target_edge_x = 640.0 - side_sign * desired_offset_px
+
+    steer_err_x: float | None = None
+    if ahead_x is not None and side_x is not None:
+        blended_x = 0.72 * ahead_x + 0.28 * side_x
+        steer_err_x = blended_x - target_edge_x
+    elif ahead_x is not None:
+        steer_err_x = ahead_x - target_edge_x
+    elif side_x is not None:
+        steer_err_x = side_x - target_edge_x
+
+    return CoastlineState(
+        ocean_side=ocean_side,
+        ocean_ratio=ocean_ratio,
+        ahead_x=ahead_x,
+        side_x=side_x,
+        steer_err_x=steer_err_x,
+        ahead_rows=len(ahead_xs),
+        side_rows=len(side_xs),
+        has_ahead_coast=len(ahead_xs) >= 4,
+    )
+
+
+def detect_fish_shadows(
+    bgr: np.ndarray,
+    *,
+    ocean_mask: np.ndarray | None = None,
+    max_y: int = 575,
+    player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER,
+) -> list[FishShadow]:
+    """Detect dark navy-indigo fish silhouettes & schools strictly inside open deep ocean.
+
+    Physical & geometric invariants that eliminate shore/wave/coral shadows:
+    1. Open deep ocean strongly absorbs red (`R <= 10`, `H ~ 96..99`), while rendered fish
+       silhouettes carry a distinct navy-indigo tint (`H ~ 100..122`, local hue shift
+       `dH >= +3.0`, `R in [4, 34]`, `B - G >= 24`, green-channel drop `dG >= 22`).
+    2. Distance transform from ocean boundary (`>= 16 px`) and dry/wet sand (`>= 42 px`)
+       plus a 24-point surrounding ocean enclosure check (`>= 65%`) reject shoreline
+       drop-off shadows and breaking-wave troughs.
+    """
+    h, w = bgr.shape[:2]
+    ocean = segment_open_ocean(bgr) if ocean_mask is None else ocean_mask
+    hud = build_hud_mask(h, w)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+
+    sand_like = ((hsv[:, :, 1] <= 80) & (hsv[:, :, 2] <= 190)).astype(np.uint8) * 255
+    sand_like = cv2.morphologyEx(
+        sand_like, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    )
+
+    dist_from_shore = cv2.distanceTransform(ocean, cv2.DIST_L2, 5)
+    dist_from_sand = cv2.distanceTransform(cv2.bitwise_not(sand_like), cv2.DIST_L2, 5)
+
+    search = (dist_from_shore >= 16.0) & (dist_from_sand >= 42.0) & (hud == 0)
+    search[:105, :] = False
+    if max_y < h:
+        search[max_y:, :] = False
+
+    b = bgr[:, :, 0].astype(np.float32)
+    g = bgr[:, :, 1].astype(np.float32)
+    r = bgr[:, :, 2].astype(np.float32)
+    hh = hsv[:, :, 0].astype(np.float32)
+    vv = hsv[:, :, 2].astype(np.float32)
+
+    # Local smooth deep-water baseline for G and H (ignoring white foam/reticle and fish).
+    w_f = (
+        (ocean > 0)
+        & (vv >= 85.0)
+        & (vv <= 150.0)
+        & (r <= 10.0)
+        & (hh >= 93.0)
+        & (hh <= 102.0)
+    ).astype(np.float32)
+    den = cv2.GaussianBlur(w_f, (0, 0), sigmaX=30.0, sigmaY=30.0)
+    bg_g = np.where(
+        den > 0.05,
+        cv2.GaussianBlur(g * w_f, (0, 0), sigmaX=30.0, sigmaY=30.0) / np.maximum(den, 1e-4),
+        g,
+    )
+    bg_h = np.where(
+        den > 0.05,
+        cv2.GaussianBlur(hh * w_f, (0, 0), sigmaX=30.0, sigmaY=30.0) / np.maximum(den, 1e-4),
+        98.0,
+    )
+
+    g_drop = bg_g - g
+    h_shift = hh - bg_h
+    fish_px = (
+        search
+        & (g_drop >= 17.0)
+        & (h_shift >= 2.2)
+        & (hh >= 100.0)
+        & (hh <= 122.0)
+        & (vv <= 116.0)
+        & ((b - g) >= 24.0)
+        & (r >= 4.0)
+        & (r <= 34.0)
+    ).astype(np.uint8) * 255
+
+    fish_px = cv2.morphologyEx(
+        fish_px, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    )
+    grouped = cv2.dilate(
+        fish_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23, 23))
+    )
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(grouped)
+
+    px0, py0 = player_xy
+    ring_thetas = np.linspace(0.0, 2.0 * np.pi, 24, endpoint=False, dtype=np.float32)
+    ring_cos = np.cos(ring_thetas)
+    ring_sin = np.sin(ring_thetas)
+    candidates: list[FishShadow] = []
+    for lbl in range(1, num):
+        x, y, bw, bh, _ = stats[lbl]
+        if max(bw, bh) > 200:
+            continue
+        sub_lbl = labels[y : y + bh, x : x + bw] == lbl
+        sub_raw = (fish_px[y : y + bh, x : x + bw] > 0) & sub_lbl
+        raw_px = int(np.sum(sub_raw))
+        if raw_px < 75 or raw_px > 4500:
+            continue
+        ys, xs = np.nonzero(sub_raw)
+        cx = x + float(np.mean(xs))
+        cy = y + float(np.mean(ys))
+        peak_dg = float(np.percentile(g_drop[y + ys, x + xs], 90))
+        med_dh = float(np.median(h_shift[y + ys, x + xs]))
+        if peak_dg < 22.0 or med_dh < 3.0:
+            continue
+        pad_r = max(28, int(max(bw, bh) * 0.55) + 14)
+        rxs = np.clip(np.round(cx + pad_r * ring_cos).astype(int), 0, w - 1)
+        rys = np.clip(np.round(cy + pad_r * ring_sin).astype(int), 0, h - 1)
+        if float(np.mean(ocean[rys, rxs] > 0)) < 0.65:
+            continue
+        dist = float(np.hypot(cx - px0, cy - py0))
+        candidates.append(
+            FishShadow(
+                cx=cx,
+                cy=cy,
+                area_px=raw_px,
+                peak_contrast=peak_dg,
+                box=(int(x), int(y), int(bw), int(bh)),
+                dist_to_player=dist,
+            )
+        )
+
+    # Prefer closer, well-positioned targets within castable range.
+    candidates.sort(key=lambda c: c.dist_to_player - min(c.area_px, 1800) * 0.04)
+    return candidates
+
+
+def coastal_scene_motion(
+    prev: np.ndarray | None,
+    curr: np.ndarray,
+    *,
+    ocean_mask: np.ndarray | None = None,
+) -> float:
+    """Measure static-shore scrolling speed in top-down view (ignoring deep-ocean shimmer)."""
+    if prev is None or prev.shape != curr.shape:
+        return 99.0
+    ocean = segment_open_ocean(curr) if ocean_mask is None else ocean_mask
+    p_roi = prev[130:590, 180:1100]
+    c_roi = curr[130:590, 180:1100]
+    o_roi = ocean[130:590, 180:1100]
+    # Exclude center character sprite box so idle breathing/sway doesn't mask a real stall.
+    non_ocean = o_roi == 0
+    non_ocean[200:380, 380:540] = False
+    diff = cv2.absdiff(p_roi, c_roi).mean(axis=2)
+    if int(np.count_nonzero(non_ocean)) >= 4000:
+        return float(np.mean(diff[non_ocean]))
+    return float(np.mean(diff))
+
+
+def sky_visible_ratio(frame: np.ndarray) -> float:
+    """Return sky pixel fraction in the top band (should be ~0 in full top-down view)."""
+    hsv = cv2.cvtColor(frame[60:220, 140:1140], cv2.COLOR_BGR2HSV)
+    sky = (
+        ((hsv[:, :, 0] >= 94) & (hsv[:, :, 0] <= 116) & (hsv[:, :, 1] >= 40) & (hsv[:, :, 2] >= 165))
+        | ((hsv[:, :, 0] >= 100) & (hsv[:, :, 0] <= 125) & (hsv[:, :, 1] >= 105) & (hsv[:, :, 2] >= 55))
+    )
+    # Exclude deep ocean (S >= 210) so looking at distant ocean isn't mistaken for sky.
+    sky = sky & (hsv[:, :, 1] < 210)
+    return float(np.mean(sky))
+
+
+class CoastalVision:
+    """Stateful template-backed detector for coastal cast reticles and coastline cues."""
+
+    def __init__(self, image_root: Path = RESOURCE / "image" / "fishing"):
+        self._image_root = image_root
+        self._bobber_templates: list[tuple[str, float, np.ndarray]] = []
+        self._load_templates()
+
+    def _load_gray(self, filename: str) -> np.ndarray | None:
+        path = self._image_root / filename
+        if not path.is_file():
+            return None
+        raw = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        if raw is None or raw.ndim != 2:
+            return None
+        return np.ascontiguousarray(raw)
+
+    def _load_templates(self) -> None:
+        for name, filename in (
+            ("miss", "cast_bobber_miss.png"),
+            ("hit", "cast_bobber_hit.png"),
+        ):
+            base = self._load_gray(filename)
+            if base is None:
+                continue
+            th, tw = base.shape[:2]
+            for scale in _BOBBER_SCALES:
+                sw = max(8, int(round(tw * scale)))
+                sh = max(8, int(round(th * scale)))
+                if abs(scale - 1.0) < 1e-6:
+                    scaled = base
+                else:
+                    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
+                    scaled = cv2.resize(base, (sw, sh), interpolation=interp)
+                self._bobber_templates.append((name, scale, np.ascontiguousarray(scaled)))
+
+    @property
+    def reticle_ready(self) -> bool:
+        return bool(self._bobber_templates)
+
+    def detect_cast_reticle(self, bgr: np.ndarray) -> CastReticle | None:
+        """Locate the held-LMB fishing cast reticle and classify `"hit"`, `"miss"`, or `"red"`."""
+        h, w = bgr.shape[:2]
+        hud = build_hud_mask(h, w)
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+
+        # 1. High-pass bobber template match + elliptical ring continuity check.
+        if self._bobber_templates:
+            hp = whiteness_highpass(bgr)
+            hp[hud > 0] = 0
+            best: tuple[float, float, int, int] | None = None
+            for _, scale, tpl in self._bobber_templates:
+                th, tw = tpl.shape[:2]
+                if hp.shape[0] < th or hp.shape[1] < tw:
+                    continue
+                res = cv2.matchTemplate(hp, tpl, cv2.TM_CCOEFF_NORMED)
+                _, mv, _, ml = cv2.minMaxLoc(res)
+                score = float(mv)
+                if best is None or score > best[0]:
+                    best = (score, scale, int(ml[0]) + tw // 2, int(ml[1]) + th // 2)
+
+            if best is not None and best[0] >= _BOBBER_MATCH_THRESHOLD:
+                score, scale, cx, cy = best
+                ry_center = cy + int(round(8.0 * scale))
+                v = hsv[:, :, 2].astype(np.float32)
+                s = hsv[:, :, 1].astype(np.float32)
+                ring_map = np.clip(v - 0.35 * s, 0.0, 255.0)
+                best_ring: dict[str, float | int] | None = None
+                rx_lo = max(36, int(round(48.0 * scale)))
+                rx_hi = min(92, int(round(72.0 * scale)))
+                for rx in range(rx_lo, rx_hi, 2):
+                    for aspect in (0.64, 0.70, 0.76, 0.82):
+                        ry = rx * aspect
+                        vals = np.zeros(72, dtype=np.float32)
+                        for dr in (-2, -1, 0, 1, 2):
+                            x2 = np.clip(np.round(cx + (rx + dr) * _ELLIPSE_COS).astype(int), 0, w - 1)
+                            y2 = np.clip(np.round(ry_center + (ry + dr * aspect) * _ELLIPSE_SIN).astype(int), 0, h - 1)
+                            vals = np.maximum(vals, ring_map[y2, x2])
+                        xi = np.clip(np.round(cx + rx * 0.72 * _ELLIPSE_COS).astype(int), 0, w - 1)
+                        yi = np.clip(np.round(ry_center + ry * 0.72 * _ELLIPSE_SIN).astype(int), 0, h - 1)
+                        contrast = vals - ring_map[yi, xi]
+                        mean_c = float(np.mean(contrast))
+                        if best_ring is None or mean_c > best_ring["mean_c"]:
+                            on = (contrast >= 32.0) & (vals >= 145.0)
+                            cov72 = float(np.mean(on))
+                            tr = int(np.sum(on != np.roll(on, 1)))
+                            best_ring = {
+                                "mean_c": mean_c,
+                                "cov72": cov72,
+                                "tr": tr,
+                                "p50": float(np.percentile(contrast, 50)),
+                            }
+
+                if best_ring is not None and best_ring["cov72"] >= 0.30 and best_ring["mean_c"] >= 22.0:
+                    p_v = v[max(0, cy - 12) : min(h, cy + 13), max(0, cx - 12) : min(w, cx + 13)]
+                    p_s = s[max(0, cy - 12) : min(h, cy + 13), max(0, cx - 12) : min(w, cx + 13)]
+                    ib = int(np.sum((p_v >= 200.0) & (p_s <= 130.0)))
+                    tr = int(best_ring["tr"])
+                    cov = float(best_ring["cov72"])
+                    p50 = float(best_ring["p50"])
+                    is_hit = (cov >= 0.82 and tr <= 10) or (tr <= 10 and ib >= 170 and p50 >= 65.0)
+                    return CastReticle(
+                        state="hit" if is_hit else "miss",
+                        cx=cx,
+                        cy=ry_center,
+                        score=score,
+                        coverage=cov,
+                        transitions=tr,
+                        inner_bright=ib,
+                    )
+
+        # 2. Hollow red invalid cast indicator on dry land (rejects solid red lanterns/props).
+        red = (
+            ((hsv[:, :, 0] <= 8) | (hsv[:, :, 0] >= 172))
+            & (hsv[:, :, 1] >= 120)
+            & (hsv[:, :, 2] >= 150)
+        ).astype(np.uint8) * 255
+        red[hud > 0] = 0
+        dil_r = cv2.dilate(red, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        num_r, _, stats_r, _ = cv2.connectedComponentsWithStats(dil_r)
+        for lbl in range(1, num_r):
+            x, y, bw, bh, _ = stats_r[lbl]
+            if not (42 <= bw <= 130 and 32 <= bh <= 115):
+                continue
+            aspect = bw / max(1, bh)
+            if not (0.85 <= aspect <= 1.55):
+                continue
+            sub = red[y : y + bh, x : x + bw]
+            px = int(cv2.countNonZero(sub))
+            fill_ratio = px / float(bw * bh)
+            if not (180 <= px <= 2200 and 0.08 <= fill_ratio <= 0.42):
+                continue
+            rcx = x + bw / 2.0
+            rcy = y + bh / 2.0
+            rx_e = bw * 0.40
+            ry_e = bh * 0.40
+            ring_hits = 0
+            mid_hits = 0
+            for c_th, s_th in zip(_RED_COS, _RED_SIN):
+                px1 = int(round(rcx + rx_e * float(c_th)))
+                py1 = int(round(rcy + ry_e * float(s_th)))
+                if 0 <= px1 < w and 0 <= py1 < h and np.any(red[max(0, py1 - 2) : py1 + 3, max(0, px1 - 2) : px1 + 3] > 0):
+                    ring_hits += 1
+                px2 = int(round(rcx + rx_e * 0.52 * float(c_th)))
+                py2 = int(round(rcy + ry_e * 0.52 * float(s_th)))
+                if 0 <= px2 < w and 0 <= py2 < h and red[py2, px2] > 0:
+                    mid_hits += 1
+            if ring_hits >= 16 and mid_hits <= 6:
+                return CastReticle(
+                    state="red",
+                    cx=int(round(rcx)),
+                    cy=int(round(rcy)),
+                    score=fill_ratio,
+                    coverage=ring_hits / 36.0,
+                    transitions=mid_hits,
+                    inner_bright=px,
+                )
+        return None

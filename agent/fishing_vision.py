@@ -5,14 +5,97 @@ Kept in a registration-free module so both `action/fishing.py` and
 """
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 import math
 from pathlib import Path
+import re
 
 import cv2
 import numpy as np
 
 from daily.runtime import RESOURCE
+
+
+BAG_FULL_KEYWORDS = ("背包已满", "背包空间不足", "背包满了", "鱼竿损坏", "工具耐久", "鱼饵不足", "没有鱼饵")
+NO_STAMINA_KEYWORDS = ("没有力气", "无法使用工具", "食用食物", "体力不足", "饱食度不足")
+REJECT_CAST_KEYWORDS = ("离水面近一点", "无法钓鱼", "不可钓鱼", "不能钓鱼", "太远")
+
+CENTER_TOAST_ROI = (260, 110, 760, 250)
+# Left-side item gain toast (scaled 2/3 from 1920x1080 verified HUD region + padding).
+CATCH_TOAST_ROI = (55, 380, 220, 68)
+# Cream dialogue text body for first-time / special catch announcements.
+DIALOGUE_TEXT_ROI = (370, 540, 530, 128)
+
+MAX_EAT_ATTEMPTS = 2
+
+_BRACKET_NAME_RE = re.compile(r"[「『【《]([^」』】》\s]{1,12})[」』】》]")
+_LEADING_PREFIX_RE = re.compile(r"^(?:恭喜)?(?:获得了?|钓到了?|钓上了?|捕获了?|[+＋]\s*\d+)\s*")
+_TRAILING_QTY_RE = re.compile(r"\s*(?:[xX×*＋+]\s*\d+|\d+\s*[条尾个只份])+$")
+_NON_NAME_CHARS_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9·•\-]")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_HARVEST_IGNORE_SUBSTRINGS = (
+    "点击",
+    "继续",
+    "屏幕",
+    "空白",
+    "背包",
+    "力气",
+    "工具",
+    "食物",
+    "烹饪",
+    "摇树",
+    "新纪录",
+    "新记录",
+    "尺寸",
+    "厘米",
+    "图鉴",
+    "足迹",
+    "经验",
+    "首次",
+    "第一次",
+)
+
+
+def extract_catch_name(texts: Iterable[str], *, dialogue_only: bool = False) -> str | None:
+    """Extract a clean fish/item name from catch dialogue or left-HUD gain toast OCR lines."""
+    lines = [t.strip() for t in texts if isinstance(t, str) and t.strip()]
+    if not lines:
+        return None
+
+    joined = " ".join(lines)
+    bracket_match = _BRACKET_NAME_RE.search(joined)
+    if bracket_match:
+        candidate = _NON_NAME_CHARS_RE.sub("", bracket_match.group(1))
+        if 1 <= len(candidate) <= 10 and _CJK_RE.search(candidate):
+            if not any(bad in candidate for bad in _HARVEST_IGNORE_SUBSTRINGS):
+                return candidate
+
+    for raw in lines:
+        has_prefix = _LEADING_PREFIX_RE.search(raw) is not None
+        if dialogue_only and not has_prefix:
+            continue
+        cleaned = _LEADING_PREFIX_RE.sub("", raw)
+        cleaned = _TRAILING_QTY_RE.sub("", cleaned)
+        cleaned = _NON_NAME_CHARS_RE.sub("", cleaned)
+        if not (1 <= len(cleaned) <= 10) or not _CJK_RE.search(cleaned):
+            continue
+        if any(bad in cleaned for bad in _HARVEST_IGNORE_SUBSTRINGS):
+            continue
+        return cleaned
+    return None
+
+
+def format_harvest_summary(counts: Counter[str], total_catches: int) -> str:
+    """Format caught fish counts into a concise human-readable log summary."""
+    if not counts:
+        return ""
+    body = "、".join(f"{name} ×{cnt}" for name, cnt in counts.most_common())
+    named_total = sum(counts.values())
+    if total_catches > named_total:
+        return f"{body}（未识别名称 ×{total_catches - named_total}）"
+    return body
 
 
 # Normalized 1280x720 ROIs (scaled 2/3 from 1920x1080 verified coordinates).
@@ -396,6 +479,7 @@ def run_reel_loop(
     initial_lift_s: float = INITIAL_LIFT_HOLD_S,
     red_tap_interval: float = RED_TAP_INTERVAL_S,
     red_tap_pulse: float = RED_TAP_PULSE_S,
+    red_line_bounds: tuple[int, int, int, int] = RED_LINE_ROI,
 ) -> ReelResult:
     """Shared reeling state machine for stationary fishing and resident assist.
 
@@ -412,7 +496,7 @@ def run_reel_loop(
     """
     reel_start = now_fn()
     reel_deadline = reel_start + reel_timeout
-    line_lock = RoundLineLock()
+    line_lock = RoundLineLock(bounds=red_line_bounds)
     tab_visible_streak = 0
     red_active = False
     red_clear_streak = 0
@@ -486,7 +570,7 @@ def run_reel_loop(
                 continue
 
             # Priority 4: Red tension line anti-snap -> release hold & pulse-tap safely.
-            red_seg = vision.detect_red_line(frame, region=line_lock.region)
+            red_seg = vision.detect_red_line(frame, region=line_lock.region or red_line_bounds)
             if red_seg is not None:
                 line_lock.observe(red_seg)
                 red_clear_streak = 0

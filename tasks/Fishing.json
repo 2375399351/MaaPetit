@@ -153,6 +153,118 @@
         }
       ]
     },
+    "CoastalFishing_MaxCatches": {
+      "type": "select",
+      "label": "计划钓获条数",
+      "description": "到达目标条数、背包已满或食物耗尽时自动安全停止；选择「无限巡逻」则会沿海岸往返持续钓鱼。",
+      "default_case": "50",
+      "cases": [
+        {
+          "name": "20",
+          "label": "20 条",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "max_catches": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "50 条（推荐）",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "max_catches": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "100",
+          "label": "100 条",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "max_catches": 100
+              }
+            }
+          }
+        },
+        {
+          "name": "unlimited",
+          "label": "无限巡逻（直到背包满或无食物）",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "max_catches": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFishing_AutoEat": {
+      "type": "switch",
+      "label": "饥饿值为 0 时自动吃食物",
+      "description": "巡逻与抛竿前检测右下角饥饿值，为 0 且已配置快捷食物时自动按 Z 补充；食物耗尽时安全停机。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "auto_eat": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFishing_RecordHarvest": {
+      "type": "switch",
+      "label": "统计钓获鱼类名称",
+      "description": "收竿后识别获得物品提示与新图鉴对白中的鱼类名称，结束时在日志汇总本轮渔获。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "record_harvest": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "record_harvest": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Inspect_Tag": {
       "type": "input",
       "label": "采样标签",
@@ -191,6 +303,24 @@
         "Fishing_CastHold",
         "Fishing_AutoEat",
         "Fishing_RecordHarvest"
+      ]
+    },
+    {
+      "name": "fishing_coastal",
+      "label": "海岸巡逻自动钓鱼",
+      "description": "站在海边沙滩或浅滩、手持鱼竿后启动：自动压低至最俯视视角沿海岸深水分界线巡逻，发现深水鱼影并多视角确认后长按抛竿将落点移至鱼上，待虚线变实线命中即抛竿并自动收线防断线；遇栈桥或尽头卡阻自动掉头往返，配合快捷食物可长时间持续钓鱼。",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_CoastalFishing",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "CoastalFishing_MaxCatches",
+        "CoastalFishing_AutoEat",
+        "CoastalFishing_RecordHarvest"
       ]
     },
     {
