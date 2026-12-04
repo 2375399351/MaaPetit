@@ -9,6 +9,7 @@ use super::types::GitHubRelease;
 #[derive(Deserialize)]
 pub struct MirrorConfig {
     pub repository: String,
+    #[serde(default)]
     pub github_proxies: Vec<String>,
     pub sourceforge_project: Option<String>,
 }
