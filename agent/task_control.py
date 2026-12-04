@@ -48,6 +48,7 @@ class ForegroundSession:
         self._stop_checked_at = None
         self._cached_stopping = False
         self._background_observation = False
+        self._allow_background = False
         self._observed_foreground = None
         self.frame_validated = False
         self.account_uid = None
@@ -179,7 +180,11 @@ class ForegroundSession:
             adapter = self.adapter
         if not adapter.user32.IsWindow(adapter.hwnd):
             self.window_closed()
-        bg_capable = bool(allow_background and not require_foreground and not adapter.capture_requires_foreground)
+        bg_capable = bool(
+            (allow_background or self._allow_background)
+            and not require_foreground
+            and not adapter.capture_requires_foreground
+        )
         if not self.started:
             if self.stopped():
                 raise TaskStopped("任务已停止。")
@@ -304,6 +309,7 @@ def task_session(context, task_id):
             # Native proxy/context lifetimes end with the callback. Persist
             # only pause accounting across successive pipeline nodes.
             session.inputs.clear()
+            session._allow_background = False
             session.evidence.release_frame()
             session.frame_validated = False
             session.adapter = session._controller = session.context = None

@@ -18,7 +18,7 @@ class StartGameAction(CustomAction):
         started = time.monotonic()
         self.elapsed_seconds = 0.0
         self.restart_requested = False
-        runtime = Executors(context)
+        runtime = Executors(context, allow_background=True)
         options = parse_custom_param(argv.custom_action_param)
         timeout = int(options.get("timeout", 900))
         runtime.log(f"正在检测《星布谷地》窗口状态（超时上限 {timeout} 秒）……")

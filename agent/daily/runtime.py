@@ -92,6 +92,8 @@ class Runtime:
         self.context = context
         self.allow_background = bool(allow_background)
         session = active_session()
+        if session is not None and self.allow_background:
+            session._allow_background = True
         self.controller = session.controller if session else context.tasker.controller
         self.game_keys = GameKeys(context)
         self._evidence = session.evidence if session else FailureEvidence()

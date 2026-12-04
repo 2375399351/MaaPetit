@@ -80,6 +80,7 @@ class PickupHit:
     y: int
     cc_score: float = 1.0
     sq_score: float = 1.0
+    box: tuple[int, int, int, int] | None = None
 
 
 class PickupDetector:
@@ -149,7 +150,14 @@ class PickupDetector:
             sq_p, cc_p, _, _ = self._match_bgr(crop, self._pickup_tpl)
             if cc_p >= PICKUP_TEXT_CC_THRESHOLD and sq_p >= PICKUP_TEXT_SQ_THRESHOLD:
                 self.reset_cache()
-                return PickupHit("template", "拾取", fy, cc_score=cc_p, sq_score=sq_p)
+                return PickupHit(
+                    "template",
+                    "拾取",
+                    fy,
+                    cc_score=cc_p,
+                    sq_score=sq_p,
+                    box=(PICKUP_PILL_X, ry, PICKUP_PILL_W, rh),
+                )
 
         # Safe OCR fallback ONLY when `[F]` badge is confirmed and pill changed since last rejected NPC/furniture.
         if f_matched and runtime is not None:
@@ -168,7 +176,7 @@ class PickupDetector:
                 label = hit.text.strip()
                 if label in SAFE_PICKUP_LABELS:
                     self.reset_cache()
-                    return PickupHit("ocr", label, fy)
+                    return PickupHit("ocr", label, fy, box=hit.box)
             self._last_rejected_sig = sig
             self._last_rejected_at = now
         return None
