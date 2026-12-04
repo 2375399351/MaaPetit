@@ -708,13 +708,13 @@ class Exploration(Runtime):
             from tongs_vision import TongsVision
             self._tongs_vision = TongsVision()
             if not self._tongs_vision.ready:
-                self.log("缺少赶海识别模板（resource/image/exploration/tongs_*.png），自动赶海将跳过。")
+                self.log("缺少赶海识别模板（resource/image/exploration/tongs_catch_icon.png），自动赶海将跳过。")
                 auto_catch_on = False
         if auto_bug_on:
             from tongs_vision import BugNetVision
             self._bug_vision = BugNetVision()
             if not self._bug_vision.ready:
-                self.log("缺少捕虫识别模板（resource/image/exploration/bug_*.png），自动捕虫将跳过。")
+                self.log("缺少捕虫识别模板（resource/image/exploration/bug_catch_icon.png），自动捕虫将跳过。")
                 auto_bug_on = False
         if (
             not dialogue_on
@@ -763,9 +763,9 @@ class Exploration(Runtime):
         if auto_jump_on:
             enabled_desc.append("自动跳跃（右侧黄色跳跃提示出现时自动按空格）")
         if auto_catch_on:
-            enabled_desc.append("自动赶海（手持赶海钳且出现黄色捕捉提示时自动按左键）")
+            enabled_desc.append("自动赶海（出现黄色赶海捕捉提示时自动按左键）")
         if auto_bug_on:
-            enabled_desc.append("自动捕虫（手持捕虫网且出现黄色蝴蝶捕捉提示时自动按左键）")
+            enabled_desc.append("自动捕虫（出现黄色蝴蝶捕捉提示时自动按左键）")
         self.log(f"常驻辅助已启动：{'、'.join(enabled_desc)}。")
 
         session = active_session()
@@ -1043,7 +1043,7 @@ class Exploration(Runtime):
                                 catches += 1
                                 if catches == 1 or catches % 15 == 0:
                                     self.log(
-                                        f"自动赶海已触发 {catches} 次（钳子={c_hit.tool_score:.2f}，提示={c_hit.icon_score:.2f}）。",
+                                        f"自动赶海已触发 {catches} 次（提示={c_hit.icon_score:.2f}）。",
                                         detail=True,
                                     )
                     schedule.checked("auto_catch", wall_time.monotonic(), acted=catch_acted)
@@ -1060,7 +1060,7 @@ class Exploration(Runtime):
                                 bugs += 1
                                 if bugs == 1 or bugs % 15 == 0:
                                     self.log(
-                                        f"自动捕虫已触发 {bugs} 次（捕虫网={b_hit.tool_score:.2f}，提示={b_hit.icon_score:.2f}）。",
+                                        f"自动捕虫已触发 {bugs} 次（提示={b_hit.icon_score:.2f}）。",
                                         detail=True,
                                     )
                     schedule.checked("auto_bug", wall_time.monotonic(), acted=bug_acted)

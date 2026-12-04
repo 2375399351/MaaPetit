@@ -239,7 +239,7 @@
     "AssistAutoCatch": {
       "type": "switch",
       "label": "自动赶海",
-      "description": "手持赶海钳（右下角左键为钳子图标）且画面出现黄色捕捉提示图标时，自动按左键捕捉。",
+      "description": "画面出现黄色赶海捕捉提示图标时，自动按左键捕捉。",
       "default_case": "No",
       "cases": [
         {
@@ -269,7 +269,7 @@
     "AssistAutoBug": {
       "type": "switch",
       "label": "自动捕虫",
-      "description": "手持捕虫网（右下角左键为捕虫网图标）且画面出现黄色蝴蝶捕捉提示图标时，自动按左键捕捉。",
+      "description": "画面出现黄色蝴蝶捕捉提示图标时，自动按左键捕捉。",
       "default_case": "No",
       "cases": [
         {

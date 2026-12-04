@@ -1,15 +1,12 @@
-"""Shared OpenCV tool-catch vision helpers (赶海钳 / 捕虫网) for 《星布谷地》(Petit Planet).
+"""Shared OpenCV tool-catch vision helpers (赶海 / 捕虫) for 《星布谷地》(Petit Planet).
 
 Kept in a registration-free module so resident assist (`daily/exploration.py`)
 can import it cleanly without re-running `@agent_action`.
 
-Detection requires BOTH:
-1. Bottom-right Left-Mouse action slot (second icon from the right) displays the
-   expected white tool silhouette (`tongs_hud_mask.png` or `bug_hud_mask.png`) —
-   background-invariant dual-threshold white-mask matching.
-2. Central screen displays the matching yellow teardrop catch-ready icon
-   (`tongs_catch_icon.png` or `bug_catch_icon.png`) — fast golden-yellow
-   connected-component pre-filter + multi-scale masked template match.
+In 《星布谷地》, the yellow teardrop catch prompt only appears when the matching
+tool is already equipped and in catch range, so detecting the specific yellow
+icon directly (`tongs_catch_icon.png` or `bug_catch_icon.png`) is sufficient
+and avoids background-contrast failures on the bottom-right white HUD icon.
 """
 from __future__ import annotations
 
@@ -22,46 +19,35 @@ import numpy as np
 from daily.runtime import RESOURCE
 
 
-# Normalized 1280x720 ROIs calibrated from real 《星布谷地》 screenshots.
-TOOL_HUD_ROI = (1116, 628, 76, 66)
+# Normalized 1280x720 ROI covering the central character/target region.
 CATCH_SEARCH_ROI = (240, 100, 800, 460)
 
-TOOL_HUD_THRESHOLD = 0.72
-CATCH_ICON_THRESHOLD = 0.72
+# Verified on 32 real screenshots: true match >= 0.99, cross-tool ~0.75, background <= 0.46.
+CATCH_ICON_THRESHOLD = 0.82
 CATCH_SCALES = (0.82, 0.90, 1.00, 1.10, 1.18)
 
 
 @dataclass(frozen=True)
 class CatchHit:
-    tool_score: float
     icon_score: float
     scale: float
     box: tuple[int, int, int, int]
 
 
 class ToolCatchVision:
-    """Fast local OpenCV detector for left-click tool-catch prompts (1280x720)."""
+    """Fast local OpenCV detector for yellow teardrop catch-ready icons (1280x720)."""
 
     def __init__(
         self,
-        hud_mask_name: str,
         catch_icon_name: str,
         image_root: Path = RESOURCE / "image" / "exploration",
     ):
         self._image_root = image_root
-        self._hud_mask_name = hud_mask_name
         self._catch_icon_name = catch_icon_name
-        self._tool_mask: np.ndarray | None = None
         self._catch_templates: list[tuple[float, np.ndarray, np.ndarray]] = []
         self._load_templates()
 
     def _load_templates(self) -> None:
-        hud_path = self._image_root / self._hud_mask_name
-        if hud_path.is_file():
-            raw_mask = cv2.imdecode(np.fromfile(str(hud_path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
-            if raw_mask is not None and raw_mask.ndim == 2 and raw_mask.size > 0:
-                self._tool_mask = cv2.GaussianBlur(raw_mask.astype(np.float32), (3, 3), 0.6)
-
         catch_path = self._image_root / self._catch_icon_name
         if catch_path.is_file():
             raw_catch = cv2.imdecode(np.fromfile(str(catch_path), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
@@ -80,37 +66,9 @@ class ToolCatchVision:
 
     @property
     def ready(self) -> bool:
-        return self._tool_mask is not None and bool(self._catch_templates)
+        return bool(self._catch_templates)
 
-    def tool_hud_score(self, frame: np.ndarray) -> float:
-        """Return template correlation score for the bottom-right LMB tool silhouette."""
-        if self._tool_mask is None or frame is None or frame.ndim != 3:
-            return 0.0
-        rx, ry, rw, rh = TOOL_HUD_ROI
-        if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
-            return 0.0
-        crop = frame[ry : ry + rh, rx : rx + rw]
-        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        best = 0.0
-        # Dual white thresholds stay robust across both dark terrain and bright sunlit sand.
-        for s_max, v_min in ((55, 205), (35, 225)):
-            wmask = cv2.inRange(
-                hsv,
-                np.array([0, 0, v_min], dtype=np.uint8),
-                np.array([179, s_max, 255], dtype=np.uint8),
-            )
-            if int(cv2.countNonZero(wmask)) < 80:
-                continue
-            blurred = cv2.GaussianBlur(wmask.astype(np.float32), (3, 3), 0.6)
-            score = float(cv2.minMaxLoc(cv2.matchTemplate(blurred, self._tool_mask, cv2.TM_CCOEFF_NORMED))[1])
-            if np.isfinite(score) and score > best:
-                best = score
-        return best
-
-    def has_tool_equipped(self, frame: np.ndarray) -> bool:
-        return self.tool_hud_score(frame) >= TOOL_HUD_THRESHOLD
-
-    def detect_catch_icon(self, frame: np.ndarray) -> tuple[float, float, tuple[int, int, int, int]] | None:
+    def detect(self, frame: np.ndarray) -> CatchHit | None:
         """Detect the yellow teardrop catch-ready icon in the central screen."""
         if not self._catch_templates or frame is None or frame.ndim != 3:
             return None
@@ -157,31 +115,18 @@ class ToolCatchVision:
 
         if best_box is None or best_score < CATCH_ICON_THRESHOLD:
             return None
-        return (best_score, best_scale, best_box)
-
-    def detect(self, frame: np.ndarray) -> CatchHit | None:
-        """Return `CatchHit` only when BOTH expected tool HUD icon and yellow catch icon are present."""
-        if not self.ready:
-            return None
-        tool_score = self.tool_hud_score(frame)
-        if tool_score < TOOL_HUD_THRESHOLD:
-            return None
-        hit = self.detect_catch_icon(frame)
-        if hit is None:
-            return None
-        icon_score, scale, box = hit
-        return CatchHit(tool_score=tool_score, icon_score=icon_score, scale=scale, box=box)
+        return CatchHit(icon_score=best_score, scale=best_scale, box=best_box)
 
 
 class TongsVision(ToolCatchVision):
-    """Tidal-flat tongs (`赶海钳`) catch detector."""
+    """Tidal-flat tongs (`赶海`) yellow prompt detector."""
 
     def __init__(self, image_root: Path = RESOURCE / "image" / "exploration"):
-        super().__init__("tongs_hud_mask.png", "tongs_catch_icon.png", image_root=image_root)
+        super().__init__("tongs_catch_icon.png", image_root=image_root)
 
 
 class BugNetVision(ToolCatchVision):
-    """Bug net (`捕虫网`) catch detector."""
+    """Bug net (`捕虫`) yellow prompt detector."""
 
     def __init__(self, image_root: Path = RESOURCE / "image" / "exploration"):
-        super().__init__("bug_hud_mask.png", "bug_catch_icon.png", image_root=image_root)
+        super().__init__("bug_catch_icon.png", image_root=image_root)
