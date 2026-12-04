@@ -78,6 +78,66 @@
           }
         }
       }
+    },
+    "Nav_Mode": {
+      "type": "select",
+      "label": "寻路目标",
+      "description": "默认自动打开地图追踪艾莎莎尼、跑向海边栈桥并对话传送到星空街市；也可仅寻路到指定友邻。",
+      "default_case": "bazaar",
+      "cases": [
+        {
+          "name": "bazaar",
+          "label": "前往星空街市（找艾莎莎尼传送）",
+          "pipeline_override": {
+            "MaaPetit_AutoNavigate": {
+              "custom_action_param": {
+                "mode": "bazaar"
+              }
+            }
+          }
+        },
+        {
+          "name": "aisashani",
+          "label": "仅寻路找到艾莎莎尼",
+          "pipeline_override": {
+            "MaaPetit_AutoNavigate": {
+              "custom_action_param": {
+                "mode": "aisashani"
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "寻路找指定友邻（下方填名字）",
+          "pipeline_override": {
+            "MaaPetit_AutoNavigate": {
+              "custom_action_param": {
+                "mode": "custom"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Nav_CustomNpc": {
+      "type": "input",
+      "label": "指定友邻名称",
+      "description": "当寻路目标选择「寻路找指定友邻」时生效（如：云果、莫白、格连、热贝尔）。",
+      "inputs": [
+        {
+          "name": "npc_name",
+          "label": "友邻名称",
+          "default": "艾莎莎尼"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_AutoNavigate": {
+          "custom_action_param": {
+            "npc_name": "{npc_name}"
+          }
+        }
+      }
     }
   },
   "task": [
@@ -139,7 +199,7 @@
     {
       "name": "claim_bazaar_daily",
       "label": "星空街市 · 每日交游领奖",
-      "description": "在星空街市打开「街市导览」后运行，自动点击「每日交游」下所有可领取的街乐果冻奖励。",
+      "description": "若当前在本星，自动寻路找艾莎莎尼传送到星空街市，再打开「街市导览」领取「每日交游」下所有街乐果冻奖励。",
       "group": [
         "routine"
       ],
@@ -147,6 +207,23 @@
       "entry": "MaaPetit_ClaimBazaarDaily",
       "controller": [
         "petit_windows"
+      ]
+    },
+    {
+      "name": "auto_navigate",
+      "label": "自动寻路（前往星空街市 / 找友邻）",
+      "description": "通过地图开启追踪信标，自动转向、冲刺、跳过障碍并绕上栈桥台阶，支持自动找艾莎莎尼传送至星空街市或寻找任意指定友邻。",
+      "group": [
+        "routine"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_AutoNavigate",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "Nav_Mode",
+        "Nav_CustomNpc"
       ]
     },
     {

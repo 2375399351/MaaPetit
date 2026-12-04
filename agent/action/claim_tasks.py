@@ -460,6 +460,14 @@ class ClaimBazaarDailyAction(CustomAction):
                 frame = runtime.capture()
             # In 星空街市, 街市导览 is on the top-right HUD ([F5] 街市导览).
             hud_hit = runtime.find_text("街市导览", roi=(1060, 0, 180, 100), frame=frame)
+            if hud_hit is None:
+                # Not in 星空街市 yet: auto-navigate to 艾莎莎尼 and teleport to 星空街市.
+                from navigation.beacon_nav import travel_to_bazaar
+
+                nav_runtime = Runtime(context, allow_background=False)
+                if travel_to_bazaar(nav_runtime):
+                    frame = runtime.capture()
+                    hud_hit = runtime.find_text("街市导览", roi=(1060, 0, 180, 100), frame=frame)
             if hud_hit is not None:
                 if runtime._use_background_input():
                     runtime.press_key(116, post_delay=0.35)
@@ -471,7 +479,7 @@ class ClaimBazaarDailyAction(CustomAction):
                     frame = runtime.capture()
                     in_guide = True
         if not in_guide:
-            runtime.log("当前未在星空街市或未打开「街市导览」界面，请前往星空街市后再运行本任务。")
+            runtime.log("未能进入星空街市或打开「街市导览」界面，已安全返回。")
             return False
 
         # Ensure first tab (每日交游) is active
@@ -1225,3 +1233,31 @@ class ClaimEncyclopediaAction(CustomAction):
         _finish_phone_subpage(runtime)
         runtime.log(f"【领取万象收藏】完成：共领取 {claimed} 项收藏奖励。")
         return True
+
+
+@agent_action("maapetit.auto_navigate")
+class AutoNavigateAction(CustomAction):
+    """3D beacon auto-navigation: travel to 星空街市 via 艾莎莎尼 or find any villager on the map."""
+
+    def run(self, context, argv):
+        from navigation.beacon_nav import BeaconNavigator, start_map_tracking, travel_to_bazaar
+
+        runtime = Runtime(context, allow_background=False)
+        params = parse_custom_param(argv.custom_action_param)
+        mode = str(params.get("mode") or "bazaar").strip().lower()
+        custom_npc = str(params.get("npc_name") or "").strip()
+
+        if mode == "bazaar":
+            return travel_to_bazaar(runtime)
+
+        target_name = "艾莎莎尼" if mode == "aisashani" else (custom_npc or "艾莎莎尼")
+        runtime.log(f"开始自动寻路寻找友邻「{target_name}」……")
+        if not start_map_tracking(runtime, target_name, category="友邻"):
+            return False
+        nav = BeaconNavigator(runtime)
+        ok = nav.navigate_to(target_name, timeout_s=70.0)
+        if ok:
+            runtime.log(f"【自动寻路】已到达「{target_name}」身边。")
+        else:
+            runtime.log(f"【自动寻路】未能在限时内到达「{target_name}」，请检查周边地形。")
+        return ok

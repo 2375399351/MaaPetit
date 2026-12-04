@@ -172,7 +172,17 @@
     "action": "Custom",
     "custom_action": "maapetit.claim_bazaar_daily",
     "custom_action_param": {},
-    "timeout": 90000
+    "timeout": 180000
+  },
+  "MaaPetit_AutoNavigate": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.auto_navigate",
+    "custom_action_param": {
+      "mode": "bazaar",
+      "npc_name": ""
+    },
+    "timeout": 150000
   },
   "MaaPetit_RedeemCodes": {
     "recognition": "DirectHit",
