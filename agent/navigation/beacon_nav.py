@@ -11,7 +11,6 @@ Uses the game's built-in Map -> 寻找友邻 cyan bullseye beacon (`◎`):
 from __future__ import annotations
 
 from pathlib import Path
-import math
 import time as wall_time
 
 import cv2
@@ -247,32 +246,53 @@ def _ocean_mask(bgr: np.ndarray) -> np.ndarray:
     )
 
 
+def _shoreline_water_metrics(frame: np.ndarray) -> tuple[float, float, float]:
+    """Return `(left_ratio, right_ratio, total_ratio)` of shoreline ocean in the lower screen (`y=360..700`).
+
+    Sampling below the horizon avoids night/day blue sky pollution and cleanly separates
+    standing in pier shoreline water (`total >= 0.12`) from dry beach sand (`total ~ 0.01`).
+    """
+    ocean = _ocean_mask(frame[360:700, :])
+    left_w = float(np.mean(ocean[:, 20:540]))
+    right_w = float(np.mean(ocean[:, 740:1260]))
+    total_w = float(np.mean(ocean[:, 20:1260]))
+    return (left_w, right_w, total_w)
+
+
 def _water_side_bias(frame: np.ndarray) -> int:
-    """Return +1 to flank right (ocean on left), -1 to flank left (ocean on right), or 0 if inland."""
-    ocean = _ocean_mask(frame[220:560, :])
-    left_w = float(np.mean(ocean[:, 40:540]))
-    right_w = float(np.mean(ocean[:, 740:1240]))
+    """Return +1 to flank right (water on left), -1 to flank left (water on right), or 0 if inland."""
+    left_w, right_w, total_w = _shoreline_water_metrics(frame)
+    if total_w >= 0.12:
+        return 1 if left_w >= right_w else -1
     if left_w - right_w >= 0.07:
         return 1
     if right_w - left_w >= 0.07:
+        return -1
+    # Fallback mid-band ocean check when standing on dry beach looking diagonally at pier/water.
+    ocean_mid = _ocean_mask(frame[240:440, :])
+    ml = float(np.mean(ocean_mid[:, 40:540]))
+    mr = float(np.mean(ocean_mid[:, 740:1240]))
+    if ml - mr >= 0.10:
+        return 1
+    if mr - ml >= 0.10:
         return -1
     return 0
 
 
 def _scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:
-    """Measure ground scrolling speed beside the character while ignoring ocean wave shimmer."""
+    """Measure static-world scrolling speed beside the character while ignoring ocean wave shimmer."""
     if prev is None or prev.shape != curr.shape:
         return 99.0
-    # Sample lower-left and lower-right ground strips (sand / grass / pier planks) outside the player sprite.
+    # Sample mid+lower left/right scenery (pier deck, crates, trees, ground) outside the center player sprite.
     strips = (
-        (prev[440:640, 70:430], curr[440:640, 70:430]),
-        (prev[440:640, 850:1210], curr[440:640, 850:1210]),
+        (prev[240:620, 60:450], curr[240:620, 60:450]),
+        (prev[240:620, 830:1220], curr[240:620, 830:1220]),
     )
     scores: list[float] = []
     for p_crop, c_crop in strips:
         diff = cv2.absdiff(p_crop, c_crop).mean(axis=2)
         non_ocean = ~_ocean_mask(c_crop)
-        if int(np.count_nonzero(non_ocean)) >= 2000:
+        if int(np.count_nonzero(non_ocean)) >= 3000:
             scores.append(float(np.mean(diff[non_ocean])))
         else:
             scores.append(float(np.mean(diff)))
@@ -358,33 +378,52 @@ class BeaconNavigator:
         target_name: str,
         *,
         pitch_nudge_dy: int = 0,
+        clear_shoreline_water: bool = False,
+        max_back_s: float = 0.0,
     ) -> bool:
-        """Back cleanly off a pier wall / ramp curb / obstacle, then run a camera-steered wide arc.
+        """Back cleanly off a pier L-corner / ramp wall / obstacle, then run a camera-steered wide arc.
 
-        Turning ~65 deg away from the ocean onto open beach sand and running forward (`W`)
-        carries the character cleanly around the wooden pier corner to the ramp entrance,
-        then turns back toward the beacon to walk straight up the ramp.
+        When trapped in the pier's 90-deg shoreline L-corner (pier deck ahead, bridge wall on side,
+        water at feet), `clear_shoreline_water=True` keeps backing straight inland (`S`) until out
+        of the shoreline water onto dry sand + extra ramp-length clearance, then turns ~72 deg
+        across the front of the ramp mouth and lines up straight up the ramp.
         Returns True early if `[F] <target_name>` appears during the maneuver.
         """
         back_b = Binding("key", VK_S)
         fwd_b = Binding("key", VK_W)
-        yaw_dx = 285 if direction >= 0 else -285
+        yaw_dx = (310 if clear_shoreline_water else 275) * (1 if direction >= 0 else -1)
+        hard_back_limit = max(back_s, max_back_s) if clear_shoreline_water else back_s
 
         adapter.release()
         try:
-            # 1. Back out into open space (clears pier side walls, ramp curbs, and signboard posts).
+            # 1. Back out onto dry open ground (long enough to clear the entire 5m pier bridge wall).
             adapter._down(back_b)
             back_start = wall_time.monotonic()
-            while wall_time.monotonic() - back_start < back_s:
+            dry_since: float | None = None
+            while True:
                 if self.runtime.stopped:
                     return False
+                elapsed = wall_time.monotonic() - back_start
+                if elapsed >= hard_back_limit:
+                    break
                 frame = self.runtime.capture()
                 if self.detect_target_interact(frame, target_name):
                     return True
+                if clear_shoreline_water:
+                    _, _, water_tot = _shoreline_water_metrics(frame)
+                    if water_tot < 0.06:
+                        if dry_since is None:
+                            dry_since = wall_time.monotonic()
+                        elif elapsed >= back_s and wall_time.monotonic() - dry_since >= 0.65:
+                            break
+                    else:
+                        dry_since = None
+                elif elapsed >= back_s:
+                    break
                 wall_time.sleep(0.10)
             adapter._up(back_b)
 
-            # 2. Rotate camera ~65 deg toward open side (away from ocean on the beach) and run forward.
+            # 2. Rotate camera toward the ramp / open beach side and run across in front of the ramp mouth.
             relative_camera(self.runtime.controller, yaw_dx, pitch_nudge_dy)
             wall_time.sleep(0.08)
 
@@ -402,11 +441,11 @@ class BeaconNavigator:
                 if _has_jump_prompt(frame):
                     self._tap_key(adapter, VK_SPACE)
                 now = wall_time.monotonic()
-                if now - prev_arc_at >= 0.28:
-                    if _scene_motion(prev_arc_frame, frame) < 2.6:
+                if now - prev_arc_at >= 0.30:
+                    if _scene_motion(prev_arc_frame, frame) < 1.9:
                         arc_stall_ticks += 1
-                        if arc_stall_ticks >= 2:
-                            # This flank side is also blocked (e.g., shoreline water/cliff): abort early.
+                        if arc_stall_ticks >= 3:
+                            # This flank side is also blocked: abort early instead of pushing blindly.
                             break
                     else:
                         arc_stall_ticks = 0
@@ -416,7 +455,7 @@ class BeaconNavigator:
             adapter._up(fwd_b)
 
             # 3. Turn camera back toward the beacon so the next run approaches straight up the ramp.
-            relative_camera(self.runtime.controller, -int(yaw_dx * 0.82), 0)
+            relative_camera(self.runtime.controller, -int(yaw_dx * 0.85), 0)
             wall_time.sleep(0.08)
         finally:
             adapter.release()
@@ -443,7 +482,6 @@ class BeaconNavigator:
         prev_motion_frame: np.ndarray | None = None
         prev_motion_at = 0.0
         free_motion_since: float | None = None
-        beacon_anchor: tuple[int, int, float] | None = None  # (bx, by, since_t)
         stall_ticks = 0
         flank_attempts = 0
         lost_sweeps = 0
@@ -487,7 +525,6 @@ class BeaconNavigator:
                     relative_camera(self.runtime.controller, 280, sweep_dy)
                     wall_time.sleep(0.14)
                     prev_motion_frame = None
-                    beacon_anchor = None
                     pending_pitch = None
                     continue
                 lost_sweeps = 0
@@ -528,7 +565,6 @@ class BeaconNavigator:
                     relative_camera(self.runtime.controller, dx, dy)
                     last_err_x = err_x
                     prev_motion_frame = None
-                    beacon_anchor = None
                     free_motion_since = None
                     wall_time.sleep(0.11)
                     continue
@@ -554,7 +590,6 @@ class BeaconNavigator:
                     walking_forward = True
                     prev_motion_frame = frame
                     prev_motion_at = now
-                    beacon_anchor = (bx, by, now)
                     free_motion_since = None
                     stall_ticks = 0
 
@@ -569,55 +604,52 @@ class BeaconNavigator:
                     self._tap_key(adapter, VK_LSHIFT, hold_s=0.04)
                     last_sprint_toggle = now
 
-                # 8. Beacon-freeze stall detector (catches being wedged against pier walls even when water waves shimmer).
-                beacon_stalled = False
-                if abs(err_x) <= 150 and now - last_jump_at >= 0.7:
-                    if beacon_anchor is None:
-                        beacon_anchor = (bx, by, now)
-                    else:
-                        ax, ay, at = beacon_anchor
-                        if math.hypot(bx - ax, by - ay) >= 26.0:
-                            beacon_anchor = (bx, by, now)
-                        elif now - at >= 1.6:
-                            beacon_stalled = True
-                else:
-                    beacon_anchor = (bx, by, now)
-
-                # 9. Ground-motion stall detection & ocean-aware pier-ramp flank recovery.
-                if beacon_stalled or now - prev_motion_at >= 0.28:
+                # 8. Static-world stall detection (no false triggers on open runs; deep inland retreat at pier L-corner).
+                if now - prev_motion_at >= 0.30:
                     motion = _scene_motion(prev_motion_frame, frame)
                     prev_motion_frame = frame
                     prev_motion_at = now
-                    if motion < 3.4 or beacon_stalled:
-                        stall_ticks += 2 if beacon_stalled else 1
+                    if motion < 2.2:
+                        stall_ticks += 1
                         free_motion_since = None
                     else:
                         stall_ticks = 0
-                        if motion > 6.5:
+                        if motion > 4.5:
                             if free_motion_since is None:
                                 free_motion_since = now
-                            elif now - free_motion_since >= 1.8:
+                            elif now - free_motion_since >= 2.0:
                                 flank_attempts = 0
                         else:
                             free_motion_since = None
 
-                    if stall_ticks == 2 and not beacon_stalled:
-                        # First quick recovery: try jumping over a small bush/ledge.
+                    _, _, shore_water = _shoreline_water_metrics(frame)
+                    in_pier_water = shore_water >= 0.12
+
+                    if stall_ticks == 3 and not in_pier_water:
+                        # Inland quick recovery: try jumping over a small bush/ledge before flanking.
                         self._tap_key(adapter, VK_SPACE)
                         last_jump_at = now
-                    elif stall_ticks >= 3:
-                        # Persistent blocker (pier side wall / ramp curb / signboard / tree):
-                        # back out onto open sand and run a wide camera-steered arc away from the ocean!
+                    elif stall_ticks >= (4 if in_pier_water else 5):
+                        # Persistent blocker:
+                        # - If wedged in pier shoreline L-corner (water at feet + pier wall + bridge wall):
+                        #   back all the way onto dry beach past the 5m ramp mouth, then arc across to face the ramp!
+                        # - Otherwise (inland tree/fence/curb): standard compact back-and-flank arc.
                         flank_attempts += 1
                         water_bias = _water_side_bias(frame)
                         if water_bias != 0:
-                            # On the beach pier: attempts 1, 2, 4 arc AWAY from the ocean onto the beach ramp entrance;
-                            # attempt 3 probes the opposite side in case the player is stuck on an inland post.
                             direction = water_bias if flank_attempts in (1, 2, 4) else -water_bias
                         else:
                             direction = 1 if flank_attempts % 2 == 1 else -1
-                        back_s = (0.60, 0.85, 1.05, 0.95)[min(flank_attempts - 1, 3)]
-                        arc_s = (1.15, 1.80, 1.55, 2.35)[min(flank_attempts - 1, 3)]
+
+                        if in_pier_water:
+                            back_s = (1.65, 2.20, 2.50, 2.60)[min(flank_attempts - 1, 3)]
+                            max_back_s = (2.60, 3.20, 3.50, 3.60)[min(flank_attempts - 1, 3)]
+                            arc_s = (1.45, 2.00, 1.70, 2.40)[min(flank_attempts - 1, 3)]
+                        else:
+                            back_s = (0.60, 0.90, 1.15, 1.00)[min(flank_attempts - 1, 3)]
+                            max_back_s = back_s
+                            arc_s = (1.15, 1.70, 1.50, 2.15)[min(flank_attempts - 1, 3)]
+
                         pitch_nudge = -45 * pitch_sign if by < 150 else 0
                         walking_forward = False
                         if self._flank_unstick(
@@ -627,12 +659,13 @@ class BeaconNavigator:
                             arc_s,
                             target_name,
                             pitch_nudge_dy=pitch_nudge,
+                            clear_shoreline_water=in_pier_water,
+                            max_back_s=max_back_s,
                         ):
                             return True
                         last_unstick_at = wall_time.monotonic()
                         stall_ticks = 0
                         prev_motion_frame = None
-                        beacon_anchor = None
                         free_motion_since = None
                         continue
 
