@@ -2,7 +2,7 @@
   "interface_version": 2,
   "name": "MaaPetit",
   "label": "MaaPetit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "welcome": "欢迎使用 MaaPetit！本工具用于《星布谷地》（Petit Planet）自动化，基于 MaaFramework 构建。",
   "description": "《星布谷地》（Petit Planet）自动化小助手",
   "contact": "https://github.com/architect9331/MaaPetit",
