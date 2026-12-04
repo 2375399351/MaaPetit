@@ -495,6 +495,8 @@ class CoastalFishingAction(CustomAction):
 
         walking = False
         stall_ticks = 0
+        sidestep_tried = False
+        free_walk_ticks = 0
         lost_coast_ticks = 0
         fish_confirm_streak = 0
         skip_fish_until = 0.0
@@ -724,8 +726,11 @@ class CoastalFishingAction(CustomAction):
                     prev_motion_at = now
                     stall_ticks = 0
 
-                # 8. Static-shore motion stall detection -> sidestep minor rocks or 180-deg turnaround.
-                if now - prev_motion_at >= 0.40:
+                # 8. Static-shore motion stall detection -> one sidestep try, then 180-deg turnaround.
+                if prev_motion_frame is None:
+                    prev_motion_frame = frame
+                    prev_motion_at = now
+                elif now - prev_motion_at >= 0.40:
                     motion = coastal_scene_motion(
                         prev_motion_frame,
                         frame,
@@ -736,11 +741,16 @@ class CoastalFishingAction(CustomAction):
                     prev_motion_at = now
                     if motion < 2.6 or (not coast.has_ahead_coast and motion < 3.6):
                         stall_ticks += 1
+                        free_walk_ticks = 0
                     else:
                         stall_ticks = 0
+                        free_walk_ticks += 1
+                        if free_walk_ticks >= 5:
+                            sidestep_tried = False
 
-                    if stall_ticks == 2:
-                        # Minor obstacle / pebble: short inland sidestep + hop while continuing forward.
+                    if stall_ticks == 2 and not sidestep_tried:
+                        # Minor obstacle / pebble: try one short inland sidestep + hop.
+                        sidestep_tried = True
                         inland_b = right_b if ocean_side == "left" else left_b
                         adapter._down(inland_b)
                         try:
@@ -760,6 +770,8 @@ class CoastalFishingAction(CustomAction):
                         )
                         turnarounds += 1
                         stall_ticks = 0
+                        sidestep_tried = False
+                        free_walk_ticks = 0
                         prev_motion_frame = None
                         continue
 
