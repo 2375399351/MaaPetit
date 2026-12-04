@@ -144,16 +144,20 @@ class Runtime:
                 {"MaaPetit_Daily_Message": {"focus": {"Node.Action.Starting": display if saved else text}}},
             )
 
-    def capture(self):
+    def capture(self, *, stop_on_bad_frame: bool = True):
         session = active_session()
         if session is not None:
             session.wait(allow_background=self.allow_background)
         job = self.controller.post_screencap()
         job.wait()
         frame = self.controller.cached_image
-        require_game_frame(frame)
-        if session is not None:
+        if session is not None and stop_on_bad_frame:
+            session.validate_frame(frame)
             session.evidence.remember_frame(frame, session.generation)
+        else:
+            require_game_frame(frame)
+            if session is not None:
+                session.evidence.remember_frame(frame, session.generation)
         return frame
 
     def click(self, x: int, y: int, *, post_delay: float = 0.45, hold_alt: bool = False) -> bool:

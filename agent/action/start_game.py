@@ -1,10 +1,49 @@
+"""In-game launch progression for 《星布谷地》(Petit Planet).
+
+Handles the full sequence from the title screen into the playable 3D world:
+1. Title screen step 1: click `• 开始游戏 •` (bottom center `(639, 590)`).
+2. Title screen step 2: click `• 进入游戏 •` (bottom center `(639, 590)`).
+3. Hot-update / restart dialogs (sets `restart_requested` for `start_game.py` bootstrap).
+4. Post-entry reward / announcement popups until main 3D HUD is ready.
+"""
 from __future__ import annotations
 
 from maa.custom_action import CustomAction
+
 from client_config import parse_custom_param
-from daily.runtime import Executors
+from daily.runtime import Runtime
+from game_view import GameFrameSizeError
 from registration import agent_action
 from task_control import task_time as time
+
+
+TITLE_BTN_ROI = (480, 545, 320, 95)
+TITLE_BTN_FALLBACK = (640, 590)
+TOP_RIGHT_HUD_ROI = (860, 0, 420, 120)
+BOTTOM_LEFT_HUD_ROI = (0, 610, 220, 110)
+PHONE_APPS_ROI = (90, 140, 410, 440)
+CENTER_DIALOG_ROI = (320, 180, 640, 380)
+LOGIN_TOAST_ROI = (380, 70, 520, 140)
+POPUP_DISMISS_ROI = (380, 520, 520, 170)
+
+MAIN_HUD_KEYWORDS = ("活动中心", "星海唤舟", "星湾", "络米足迹", "背包", "街市导览")
+PHONE_APP_KEYWORDS = ("奇物商城", "星海唤舟", "络米足迹", "万象收藏", "星订单", "小栖地")
+START_KEYWORDS = ("开始游戏",)
+ENTER_KEYWORDS = ("进入游戏", "点击进入")
+RESTART_KEYWORDS = ("重新启动", "重启游戏", "需要重启", "请重启")
+UPDATE_KEYWORDS = ("发现新版本", "资源更新", "需要更新", "下载更新", "更新资源")
+CONFIRM_KEYWORDS = ("确认", "确定", "立即更新", "开始下载", "重启")
+CONTINUE_KEYWORDS = ("点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续", "跳过")
+
+
+def _is_in_game_ready(runtime: Runtime, frame) -> bool:
+    if runtime.find_text(MAIN_HUD_KEYWORDS, roi=TOP_RIGHT_HUD_ROI, frame=frame) is not None:
+        return True
+    if runtime.find_text("显示鼠标", roi=BOTTOM_LEFT_HUD_ROI, frame=frame) is not None:
+        return True
+    if runtime.find_text(PHONE_APP_KEYWORDS, roi=PHONE_APPS_ROI, frame=frame) is not None:
+        return True
+    return False
 
 
 @agent_action("maapetit.start_game", stop_on_failure=True)
@@ -18,22 +57,113 @@ class StartGameAction(CustomAction):
         started = time.monotonic()
         self.elapsed_seconds = 0.0
         self.restart_requested = False
-        runtime = Executors(context, allow_background=True)
+
         options = parse_custom_param(argv.custom_action_param)
-        timeout = int(options.get("timeout", 900))
-        runtime.log(f"正在检测《星布谷地》窗口状态（超时上限 {timeout} 秒）……")
-        deadline = time.monotonic() + max(30, min(timeout, 900))
+        timeout = max(30, min(int(options.get("timeout", 900)), 900))
+        allow_restart = bool(options.get("allow_restart", False))
+        # Keep foreground during title-screen clicks; startup pauses cleanly when unfocused.
+        runtime = Runtime(context, allow_background=False)
+
+        runtime.log(f"正在检测《星布谷地》启动与主页状态（超时上限 {timeout} 秒）……")
+        deadline = time.monotonic() + timeout
+        clicked_start = False
+        clicked_enter = False
+        last_action_at = 0.0
+        login_hint_logged = False
+
         try:
             while time.monotonic() < deadline and not runtime.stopped:
                 try:
-                    frame = runtime.capture()
-                    if frame is not None:
-                        runtime.log("已成功获取《星布谷地》1280×720 基准画面。")
-                        return True
+                    frame = runtime.capture(stop_on_bad_frame=(time.monotonic() - started >= 25.0))
+                except GameFrameSizeError:
+                    time.sleep(1.0)
+                    continue
                 except Exception:
-                    pass
-                time.sleep(2.0)
-            runtime.log("等待《星布谷地》画面超时，请确认游戏窗口已打开且保持 16:9 比例。")
+                    if runtime.stopped:
+                        return False
+                    time.sleep(1.0)
+                    continue
+
+                if frame is None:
+                    time.sleep(1.0)
+                    continue
+
+                # 1. Already inside the 3D world / playable HUD -> done!
+                if _is_in_game_ready(runtime, frame):
+                    runtime.log("已进入《星布谷地》游戏主页。")
+                    return True
+
+                now = time.monotonic()
+
+                # 2. Title screen step 1: `• 开始游戏 •`
+                start_hit = runtime.find_text(START_KEYWORDS, roi=TITLE_BTN_ROI, frame=frame)
+                if start_hit is not None:
+                    if now - last_action_at >= 2.2:
+                        if not clicked_start:
+                            runtime.log("检测到标题界面「开始游戏」，正在点击……")
+                        clicked_start = True
+                        runtime.click_box(start_hit.box, post_delay=1.6)
+                        last_action_at = time.monotonic()
+                    else:
+                        time.sleep(0.5)
+                    continue
+
+                # 3. Title screen step 2: `• 进入游戏 •`
+                enter_hit = runtime.find_text(ENTER_KEYWORDS, roi=TITLE_BTN_ROI, frame=frame)
+                if enter_hit is not None:
+                    if now - last_action_at >= 2.2:
+                        if not clicked_enter:
+                            runtime.log("检测到「进入游戏」，正在进入游戏主页……")
+                        clicked_enter = True
+                        runtime.click_box(enter_hit.box, post_delay=2.0)
+                        last_action_at = time.monotonic()
+                    else:
+                        time.sleep(0.5)
+                    continue
+
+                # 4. In-game hot-update / restart confirmation dialogs.
+                if runtime.find_text(RESTART_KEYWORDS, roi=CENTER_DIALOG_ROI, frame=frame) is not None:
+                    btn = runtime.find_text(CONFIRM_KEYWORDS, roi=CENTER_DIALOG_ROI, frame=frame)
+                    if btn is not None and now - last_action_at >= 2.0:
+                        runtime.log("检测到资源更新完成重启提示，已点击确认。")
+                        runtime.click_box(btn.box, post_delay=1.0)
+                        last_action_at = time.monotonic()
+                        if allow_restart:
+                            self.restart_requested = True
+                            return False
+                    time.sleep(1.0)
+                    continue
+
+                if runtime.find_text(UPDATE_KEYWORDS, roi=CENTER_DIALOG_ROI, frame=frame) is not None:
+                    btn = runtime.find_text(CONFIRM_KEYWORDS, roi=CENTER_DIALOG_ROI, frame=frame)
+                    if btn is not None and now - last_action_at >= 3.0:
+                        runtime.log("检测到游戏内资源更新提示，已点击确认更新。")
+                        runtime.click_box(btn.box, post_delay=1.5)
+                        last_action_at = time.monotonic()
+                    else:
+                        time.sleep(1.5)
+                    continue
+
+                # 5. Post-entry continue/skip overlays (only after clicking 进入游戏).
+                if clicked_enter:
+                    cont = runtime.find_text(CONTINUE_KEYWORDS, roi=POPUP_DISMISS_ROI, frame=frame)
+                    if cont is not None and now - last_action_at >= 1.2:
+                        runtime.click_box(cont.box, post_delay=0.8)
+                        last_action_at = time.monotonic()
+                        continue
+
+                # 6. Manual login modal guard (do not click blindly on password/SMS screens).
+                if (
+                    not login_hint_logged
+                    and runtime.find_text(("验证码", "密码登录", "扫码登录"), roi=CENTER_DIALOG_ROI, frame=frame) is not None
+                    and runtime.find_text("欢迎进入游戏", roi=LOGIN_TOAST_ROI, frame=frame) is None
+                ):
+                    login_hint_logged = True
+                    runtime.log("检测到账号登录弹窗，请手动完成登录后程序将继续自动进入游戏。")
+
+                time.sleep(1.0)
+
+            runtime.log("等待《星布谷地》进入游戏主页超时，请检查登录或更新提示。")
             context.tasker.post_stop()
             return False
         finally:

@@ -75,9 +75,15 @@
       "icon": "Gift"
     },
     {
+      "name": "game_control",
+      "label": "游戏启停",
+      "description": "自动启动游戏与任务结束后关闭游戏",
+      "icon": "Power"
+    },
+    {
       "name": "periodic",
-      "label": "钓鱼与工具",
-      "description": "定点自动钓鱼、关闭游戏等独立辅助任务",
+      "label": "自动钓鱼",
+      "description": "定点自动钓鱼等周期辅助任务",
       "icon": "Compass"
     },
     {

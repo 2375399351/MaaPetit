@@ -472,17 +472,38 @@ export function AddTaskPanel() {
     });
   }, []);
 
-  // 将过滤后的任务按分组归类
-  const { groupedTasks, ungroupedTasks } = useMemo(() => {
-    if (!hasGroups)
-      return { groupedTasks: new Map<string, TaskItem[]>(), ungroupedTasks: filteredTasks };
+  // 将过滤后的任务与前置任务按分组归类
+  const filteredPretasks = useMemo(() => {
+    if (!instance) return [];
+    const searchLower = searchQuery.toLowerCase();
+    return pretasks.filter((item) => {
+      const label = resolveI18nText(item.label, langKey) || item.name || item.exec;
+      return (
+        (item.name || '').toLowerCase().includes(searchLower) ||
+        label.toLowerCase().includes(searchLower)
+      );
+    });
+  }, [instance, pretasks, searchQuery, resolveI18nText, langKey]);
+
+  const { groupedTasks, ungroupedTasks, groupedPretasks, ungroupedPretasks } = useMemo(() => {
+    if (!hasGroups) {
+      return {
+        groupedTasks: new Map<string, TaskItem[]>(),
+        ungroupedTasks: filteredTasks,
+        groupedPretasks: new Map<string, PretaskItem[]>(),
+        ungroupedPretasks: filteredPretasks,
+      };
+    }
 
     const grouped = new Map<string, TaskItem[]>();
+    const groupedPre = new Map<string, PretaskItem[]>();
     for (const g of sortedGroups) {
       grouped.set(g.name, []);
+      groupedPre.set(g.name, []);
     }
 
     const ungrouped: TaskItem[] = [];
+    const ungroupedPre: PretaskItem[] = [];
 
     for (const task of filteredTasks) {
       if (task.group && task.group.length > 0) {
@@ -502,14 +523,60 @@ export function AddTaskPanel() {
       }
     }
 
-    return { groupedTasks: grouped, ungroupedTasks: ungrouped };
-  }, [hasGroups, sortedGroups, filteredTasks]);
+    for (const item of filteredPretasks) {
+      if (item.group && item.group.length > 0) {
+        let assignedToKnownGroup = false;
+        for (const gName of item.group) {
+          const list = groupedPre.get(gName);
+          if (list) {
+            list.push(item);
+            assignedToKnownGroup = true;
+          }
+        }
+        if (!assignedToKnownGroup) {
+          ungroupedPre.push(item);
+        }
+      } else {
+        ungroupedPre.push(item);
+      }
+    }
 
-  /** 渲染一组任务按钮网格 */
-  const renderTaskGrid = (tasks: TaskItem[]) => {
-    if (tasks.length === 0) return null;
+    return {
+      groupedTasks: grouped,
+      ungroupedTasks: ungrouped,
+      groupedPretasks: groupedPre,
+      ungroupedPretasks: ungroupedPre,
+    };
+  }, [hasGroups, sortedGroups, filteredTasks, filteredPretasks]);
+
+  /** 渲染一组任务按钮网格（可混排同组前置任务与普通任务） */
+  const renderTaskGrid = (tasks: TaskItem[], groupPretasks: PretaskItem[] = []) => {
+    if (tasks.length === 0 && groupPretasks.length === 0) return null;
     return (
       <div className={taskGridClassName}>
+        {groupPretasks.map((item) => {
+          const taskDef = buildPretaskDef(item);
+          const taskName = pretaskName(item);
+          const count = taskCounts[taskName] || 0;
+          const label = resolveI18nText(item.label, langKey) || item.name || item.exec;
+          const { isIncompatible, reason, supportedControllerHint } = getTaskCompatibility(taskDef);
+
+          return (
+            <TaskButton
+              key={pretaskItemId(item)}
+              task={taskDef}
+              count={count}
+              isNew={false}
+              label={label}
+              langKey={langKey}
+              basePath={basePath}
+              disabled={isIncompatible}
+              incompatibleReason={reason}
+              supportedControllerHint={supportedControllerHint}
+              onClick={() => handleAddPretask(item)}
+            />
+          );
+        })}
         {tasks.map((task) => {
           const count = taskCounts[task.name] || 0;
           const label = resolveI18nText(task.label, langKey) || task.name;
@@ -599,8 +666,13 @@ export function AddTaskPanel() {
   };
 
   /** 渲染分组区块（带可折叠标题） */
-  const renderGroupSection = (group: GroupItem, tasks: TaskItem[]) => {
-    if (tasks.length === 0) return null;
+  const renderGroupSection = (
+    group: GroupItem,
+    tasks: TaskItem[],
+    groupPretasks: PretaskItem[] = [],
+  ) => {
+    const totalCount = tasks.length + groupPretasks.length;
+    if (totalCount === 0) return null;
     const groupLabel = resolveI18nText(group.label, langKey) || group.name;
     const expanded = groupExpanded.get(group.name) !== false;
     const contentId = `add-task-panel-section-${encodeURIComponent(group.name)}`;
@@ -611,12 +683,12 @@ export function AddTaskPanel() {
           groupLabel,
           expanded,
           () => toggleGroup(group.name),
-          tasks.length,
+          totalCount,
           contentId,
         )}
         {expanded && (
           <div id={contentId} className="mt-1">
-            {renderTaskGrid(tasks)}
+            {renderTaskGrid(tasks, groupPretasks)}
           </div>
         )}
       </div>
@@ -774,10 +846,11 @@ export function AddTaskPanel() {
             {/* 普通任务 */}
             {hasGroups ? (
               <>
-                {/* 按分组渲染任务 */}
+                {/* 按分组渲染任务（含声明了 group 的前置任务） */}
                 {sortedGroups.map((group) => {
                   const tasks = groupedTasks.get(group.name) || [];
-                  return renderGroupSection(group, tasks);
+                  const groupPre = groupedPretasks.get(group.name) || [];
+                  return renderGroupSection(group, tasks, groupPre);
                 })}
                 {/* 未分组的任务 */}
                 {ungroupedTasks.length > 0 && (
@@ -802,19 +875,19 @@ export function AddTaskPanel() {
               filteredTasks.length > 0 && renderTaskGrid(filteredTasks)
             )}
 
-            {/* 前置任务（pretask），由项目在 interface.json 中声明，连接控制器前自动执行 */}
-            {instance && pretasks.length > 0 && (
+            {/* 未指定分组的前置任务（pretask），由项目在 interface.json 中声明，连接控制器前自动执行 */}
+            {instance && ungroupedPretasks.length > 0 && (
               <div>
                 {renderSectionHeader(
                   t('addTaskPanel.pretasks'),
                   pretaskExpanded,
                   () => setPretaskExpanded((prev) => !prev),
-                  pretasks.length,
+                  ungroupedPretasks.length,
                   pretaskContentId,
                 )}
                 {pretaskExpanded && (
                   <div id={pretaskContentId} className="mt-1">
-                    {renderPretaskGrid(pretasks)}
+                    {renderPretaskGrid(ungroupedPretasks)}
                   </div>
                 )}
               </div>
@@ -870,7 +943,7 @@ export function AddTaskPanel() {
             )}
 
             {/* 无搜索结果提示 */}
-            {filteredTasks.length === 0 && (
+            {filteredTasks.length === 0 && filteredPretasks.length === 0 && (
               <div className="py-2 text-center text-sm text-text-muted">
                 {t('addTaskPanel.noResults')}
               </div>

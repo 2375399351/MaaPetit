@@ -39,7 +39,7 @@
       "label": "关闭游戏",
       "description": "任务完成后自动关闭已连接的《星布谷地》游戏客户端（建议放在任务列表末尾）。",
       "group": [
-        "periodic"
+        "game_control"
       ],
       "default_check": false,
       "entry": "MaaPetit_CloseGame",

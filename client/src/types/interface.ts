@@ -85,6 +85,8 @@ export interface PretaskItem {
   label?: string;
   /** 可选。详细说明，支持国际化字符串/文件路径/URL，内容支持 Markdown */
   description?: string;
+  /** 可选。所属任务分组名称列表（与普通任务同组展示） */
+  group?: string[];
   /** 可选。图标路径，相对于 interface.json 所在目录 */
   icon?: string;
   /** 可选。引用的顶层 option 键名数组，其取值序列化为最后一个参数 */
