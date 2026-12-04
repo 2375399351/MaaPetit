@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import clsx from 'clsx';
 import {
+  ChevronsUp,
   Clock,
   Fish,
   Hand,
@@ -54,6 +55,7 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
   const pickupActive = assistEnabled && !!explorationSettings.AssistPickup;
   const fishingActive = assistEnabled && !!explorationSettings.AssistFishing;
   const autoEatActive = assistEnabled && !!explorationSettings.AssistAutoEat;
+  const autoJumpActive = assistEnabled && !!explorationSettings.AssistAutoJump;
 
   const handleToggleFeature = (feature: ExplorationFeature, next: boolean) => {
     const store = useAppStore.getState();
@@ -152,6 +154,22 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
             >
               <Utensils className="h-3 w-3" />
               {autoEatActive ? '自动吃食·开' : '自动吃食'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleFeature('AssistAutoJump', !autoJumpActive)}
+              className={clsx(
+                'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                autoJumpActive
+                  ? assistStatus === 'error'
+                    ? 'border-warning/50 bg-warning/15 text-warning hover:bg-warning/25'
+                    : 'border-accent/50 bg-accent/15 text-accent hover:bg-accent/25'
+                  : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover',
+              )}
+              title={assistError || '常驻自动跳跃（遇到低矮障碍弹出右侧黄色跳跃提示时自动按空格）'}
+            >
+              <ChevronsUp className="h-3 w-3" />
+              {autoJumpActive ? '自动跳跃·开' : '自动跳跃'}
             </button>
           </>
         )}
@@ -319,7 +337,7 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
             )}
             title={
               assistError ||
-              '手动抛竿后常驻监测咬钩图标，鱼上钩自动按住左键收线并在鱼线变红时松手防断线'
+              '手动抛竿后常驻监测咬钩图标，支持前台与后台自动收线及红线点按防断线'
             }
           >
             <div className="min-w-0 flex items-center gap-2">
@@ -352,7 +370,7 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
                   )}
                 </div>
                 <p className="truncate text-[10px] text-text-muted">
-                  手动抛竿后咬钩自动收线，鱼线变红自动松手
+                  手动抛竿后咬钩自动收线，支持后台与红线防断线
                 </p>
               </div>
             </div>
@@ -422,6 +440,64 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
               onChange={(event) => handleToggleFeature('AssistAutoEat', event.target.checked)}
             />
             <SwitchTrack checked={autoEatActive} />
+          </label>
+
+          <label
+            className={clsx(
+              'flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors',
+              autoJumpActive
+                ? assistStatus === 'error'
+                  ? 'border-warning/50 bg-warning/10'
+                  : 'border-accent/40 bg-accent/10'
+                : 'border-border bg-bg-primary hover:bg-bg-hover/60',
+            )}
+            title={
+              assistError ||
+              '跑图经过低矮障碍或草丛弹出右侧黄色跳跃提示时，自动按空格翻越'
+            }
+          >
+            <div className="min-w-0 flex items-center gap-2">
+              <ChevronsUp
+                className={clsx(
+                  'h-4 w-4 shrink-0',
+                  autoJumpActive
+                    ? assistStatus === 'error'
+                      ? 'text-warning'
+                      : 'text-accent'
+                    : 'text-text-secondary',
+                )}
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-medium text-text-primary">常驻自动跳跃</span>
+                  {autoJumpActive && (
+                    <span
+                      className={clsx(
+                        'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                        assistStatus === 'running'
+                          ? 'bg-accent/15 text-accent'
+                          : assistStatus === 'error'
+                            ? 'bg-warning/15 text-warning'
+                            : 'bg-bg-secondary text-text-muted',
+                      )}
+                    >
+                      {explorationStatusLabels[assistStatus]}
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-[10px] text-text-muted">
+                  遇到右侧黄色跳跃提示自动按空格翻越障碍
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              className="peer sr-only"
+              checked={autoJumpActive}
+              onChange={(event) => handleToggleFeature('AssistAutoJump', event.target.checked)}
+            />
+            <SwitchTrack checked={autoJumpActive} />
           </label>
         </div>
       )}

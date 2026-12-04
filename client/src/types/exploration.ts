@@ -16,13 +16,19 @@ export const explorationFeatures = [
   {
     key: 'AssistFishing',
     label: '自动提竿',
-    description: '手动抛竿后监测咬钩图标，自动按住左键收线并防红线断线，收竿后自动松开。',
+    description: '手动抛竿后监测咬钩图标，自动按住左键收线并防红线断线，支持后台自动收线。',
     defaultValue: false,
   },
   {
     key: 'AssistAutoEat',
     label: '自动吃食物',
     description: '饥饿值为 0 且已配置快捷食物时自动按 Z 吃食物，未配置食物时自动跳过。',
+    defaultValue: false,
+  },
+  {
+    key: 'AssistAutoJump',
+    label: '自动跳跃',
+    description: '跑图经过低矮障碍或草丛弹出右侧黄色跳跃提示时自动按空格翻越。',
     defaultValue: false,
   },
 ] as const;

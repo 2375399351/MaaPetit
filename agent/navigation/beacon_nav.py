@@ -18,6 +18,7 @@ import numpy as np
 
 from daily.runtime import RESOURCE, Runtime
 from game_keys import Binding
+from jump_vision import JUMP_PROMPT_ROI, has_jump_prompt as _has_jump_prompt
 from navigation.controller import ForegroundInput, relative_camera
 from task_control import task_time
 
@@ -41,7 +42,6 @@ BEACON_PITCH_MAX_Y = 310
 BEACON_PITCH_TARGET_Y = 235
 BEACON_BEHIND_Y = 555
 
-JUMP_PROMPT_ROI = (1170, 420, 100, 110)
 SPRINT_GLOW_ROI = (1205, 655, 43, 40)
 
 INTERACT_F_ROI = (830, 340, 50, 180)
@@ -237,14 +237,6 @@ def start_map_tracking(runtime: Runtime, target_name: str, *, category: str = "å
             return True
         runtime.click(MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=0.6)
     return not _is_map_open(runtime, runtime.capture())
-
-
-def _has_jump_prompt(frame: np.ndarray) -> bool:
-    """Detect right-side bright yellow circular `[â£]` obstacle-jump prompt."""
-    rx, ry, rw, rh = JUMP_PROMPT_ROI
-    hsv = cv2.cvtColor(frame[ry : ry + rh, rx : rx + rw], cv2.COLOR_BGR2HSV)
-    yel = (hsv[:, :, 0] >= 18) & (hsv[:, :, 0] <= 32) & (hsv[:, :, 1] >= 130) & (hsv[:, :, 2] >= 170)
-    return float(np.mean(yel)) >= 0.15
 
 
 def _is_sprinting(frame: np.ndarray) -> bool:

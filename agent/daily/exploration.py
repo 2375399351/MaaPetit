@@ -528,6 +528,8 @@ class Exploration(Runtime):
     FISHING_COOLDOWN = 0.80
     AUTO_EAT_INTERVAL = 0.80
     AUTO_EAT_COOLDOWN = 2.80
+    AUTO_JUMP_INTERVAL = 0.10
+    AUTO_JUMP_COOLDOWN = 0.55
     TYPING_COOLDOWN = 0.30
     TEARDROP_COOLDOWN = 0.48
     CHOICE_COOLDOWN = 0.48
@@ -654,7 +656,8 @@ class Exploration(Runtime):
         pickup_on = self._feature_enabled("MaaPetit_Assist_Pickup", False)
         fishing_on = self._feature_enabled("MaaPetit_Assist_Fishing", False)
         auto_eat_on = self._feature_enabled("MaaPetit_Assist_AutoEat", False)
-        if not dialogue_on and not pickup_on and not fishing_on and not auto_eat_on:
+        auto_jump_on = self._feature_enabled("MaaPetit_Assist_AutoJump", False)
+        if not dialogue_on and not pickup_on and not fishing_on and not auto_eat_on and not auto_jump_on:
             self.log("未开启任何辅助功能，常驻助手已退出。")
             return True
         if dialogue_on and not self._detector.ready:
@@ -681,11 +684,16 @@ class Exploration(Runtime):
                 auto_eat_on = False
         else:
             VK_Z = ord("Z")
-        if not dialogue_on and not pickup_on and not fishing_on and not auto_eat_on:
+        if auto_jump_on:
+            from jump_vision import has_jump_prompt
+        else:
+            has_jump_prompt = None
+        if not dialogue_on and not pickup_on and not fishing_on and not auto_eat_on and not auto_jump_on:
             return False
 
         adapter = self._foreground_input()
         binding = self.game_keys.get("skip")
+        jump_binding = self.game_keys.get("jump")
         choice_mode = self._choice_mode()
         choice_labels = {
             "first": "自动选第一项",
@@ -716,6 +724,8 @@ class Exploration(Runtime):
             enabled_desc.append(f"自动提竿（咬钩自动收线 + 红线点按防断线{bg_note}）")
         if auto_eat_on:
             enabled_desc.append("自动吃食物（饥饿值为 0 且已配置食物时按 Z）")
+        if auto_jump_on:
+            enabled_desc.append("自动跳跃（右侧黄色跳跃提示出现时自动按空格）")
         self.log(f"常驻辅助已启动：{'、'.join(enabled_desc)}。")
 
         session = active_session()
@@ -734,12 +744,16 @@ class Exploration(Runtime):
         if auto_eat_on:
             intervals["auto_eat"] = self.AUTO_EAT_INTERVAL
             cooldowns["auto_eat"] = self.AUTO_EAT_COOLDOWN
+        if auto_jump_on:
+            intervals["auto_jump"] = self.AUTO_JUMP_INTERVAL
+            cooldowns["auto_jump"] = self.AUTO_JUMP_COOLDOWN
         schedule = PeriodicSchedule(intervals, cooldowns, now=now)
 
         advances = 0
         pickups = 0
         reels = 0
         eats = 0
+        jumps = 0
         eat_stall_streak = 0
         last_dialogue_seen_at = 0.0
         last_teardrop_sig: np.ndarray | None = None
@@ -749,7 +763,7 @@ class Exploration(Runtime):
         bg_use_click_fallback = False
 
         def _loop() -> bool:
-            nonlocal advances, pickups, reels, eats, eat_stall_streak, last_dialogue_seen_at
+            nonlocal advances, pickups, reels, eats, jumps, eat_stall_streak, last_dialogue_seen_at
             nonlocal last_teardrop_sig, typing_acted_sig
             nonlocal bg_key_stall_count, bg_key_last_sig, bg_use_click_fallback
             while not self.stopped:
@@ -774,12 +788,14 @@ class Exploration(Runtime):
                     )
                 if auto_eat_on:
                     schedule.intervals["auto_eat"] = self.AUTO_EAT_INTERVAL if foreground else 1.20
+                if auto_jump_on:
+                    schedule.intervals["auto_jump"] = self.AUTO_JUMP_INTERVAL if foreground else 0.40
 
                 now = wall_time.monotonic()
                 due = schedule.due(now)
                 if not due:
                     wait_for = max(0.02, schedule.deadline() - now)
-                    if not self._assist_pause(min(wait_for, 0.08 if fishing_on else 0.12)):
+                    if not self._assist_pause(min(wait_for, 0.08 if (fishing_on or auto_jump_on) else 0.12)):
                         break
                     continue
 
@@ -942,6 +958,25 @@ class Exploration(Runtime):
                             eat_stall_streak = 0
                             schedule.cooldowns["auto_eat"] = self.AUTO_EAT_COOLDOWN
                     schedule.checked("auto_eat", wall_time.monotonic(), acted=eat_acted)
+
+                if "auto_jump" in due and has_jump_prompt is not None:
+                    jump_acted = False
+                    now_j = wall_time.monotonic()
+                    in_dialogue_guard = dialogue_active_now or (now_j - last_dialogue_seen_at) < 0.55
+                    if not in_dialogue_guard and frame is not None and adapter.foreground() and not self.stopped:
+                        if has_jump_prompt(frame):
+                            if jump_binding.kind == "mouse":
+                                jump_acted = adapter.click_mouse(jump_binding.code, seconds=0.04)
+                            else:
+                                jump_acted = bool(self.controller.post_click_key(jump_binding.code).wait().succeeded)
+                            if jump_acted:
+                                jumps += 1
+                                if jumps == 1 or jumps % 20 == 0:
+                                    self.log(
+                                        f"自动跳跃已触发 {jumps} 次（检测到右侧黄色跳跃提示）。",
+                                        detail=True,
+                                    )
+                    schedule.checked("auto_jump", wall_time.monotonic(), acted=jump_acted)
             return True
 
         try:

@@ -6,6 +6,7 @@ import {
   setExplorationEnabled,
   useExplorationStore,
 } from '@/services/explorationService';
+import { explorationFeatures } from '@/types/exploration';
 import { fishingBusy } from '@/services/fishingService';
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import {
@@ -1689,15 +1690,20 @@ function App() {
         const store = useAppStore.getState();
         const assistOn = useExplorationStore.getState().enabled;
         const dialogueOn = assistOn && !!store.explorationSettings.AssistDialogue;
-        const otherOn = assistOn && (!!store.explorationSettings.AssistPickup || !!store.explorationSettings.AssistFishing);
+        const otherOn =
+          assistOn &&
+          explorationFeatures.some(
+            ({ key }) => key !== 'AssistDialogue' && !!store.explorationSettings[key],
+          );
         const next = !dialogueOn;
         store.setExplorationFeature('AssistDialogue', next);
         if (!next && !otherOn) {
           setExplorationEnabled(false);
         } else if (next) {
           if (!assistOn) {
-            store.setExplorationFeature('AssistPickup', false);
-            store.setExplorationFeature('AssistFishing', false);
+            for (const { key } of explorationFeatures) {
+              if (key !== 'AssistDialogue') store.setExplorationFeature(key, false);
+            }
           }
           setExplorationEnabled(true);
         }
@@ -1774,15 +1780,20 @@ function App() {
         const store = useAppStore.getState();
         const assistOn = useExplorationStore.getState().enabled;
         const dialogueOn = assistOn && !!store.explorationSettings.AssistDialogue;
-        const otherOn = assistOn && (!!store.explorationSettings.AssistPickup || !!store.explorationSettings.AssistFishing);
+        const otherOn =
+          assistOn &&
+          explorationFeatures.some(
+            ({ key }) => key !== 'AssistDialogue' && !!store.explorationSettings[key],
+          );
         const next = !dialogueOn;
         store.setExplorationFeature('AssistDialogue', next);
         if (!next && !otherOn) {
           setExplorationEnabled(false);
         } else if (next) {
           if (!assistOn) {
-            store.setExplorationFeature('AssistPickup', false);
-            store.setExplorationFeature('AssistFishing', false);
+            for (const { key } of explorationFeatures) {
+              if (key !== 'AssistDialogue') store.setExplorationFeature(key, false);
+            }
           }
           setExplorationEnabled(true);
         }

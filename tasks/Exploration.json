@@ -205,6 +205,36 @@
           }
         }
       ]
+    },
+    "AssistAutoJump": {
+      "type": "switch",
+      "label": "自动跳跃",
+      "description": "跑图经过低矮障碍或草丛弹出右侧黄色跳跃提示时，自动按空格翻越。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "MaaPetit_Assist_AutoJump": {
+              "custom_action_param": {
+                "value": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_Assist_AutoJump": {
+              "custom_action_param": {
+                "value": false
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }
