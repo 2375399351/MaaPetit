@@ -435,6 +435,47 @@ def coastal_scene_motion(
     return float(np.mean(diff))
 
 
+def anchor_still_stuck(
+    anchor: np.ndarray | None,
+    curr: np.ndarray,
+    ocean_side: str,
+) -> tuple[bool, float, int]:
+    """Long-baseline visual progress check immune to wave shimmer and camera yaw wiggle.
+
+    Matches a shore-side texture patch from `anchor` (captured ~1.8s earlier) inside a
+    generous horizontal/vertical window on `curr`. If the character truly walked forward,
+    shore scenery scrolls far downward off the search window. If stuck against a boulder
+    or pier while waves make the camera wiggle left/right, the exact same rocks/bushes/pier
+    match strongly (`score >= 0.76`) with minimal vertical translation (`|dy| <= 28 px`).
+
+    Returns `(is_stuck, match_score, dy_px_1280)`.
+    """
+    if anchor is None or anchor.shape != curr.shape:
+        return (False, 0.0, 0)
+    a = cv2.resize(anchor, (640, 360), interpolation=cv2.INTER_AREA)
+    c = cv2.resize(curr, (640, 360), interpolation=cv2.INTER_AREA)
+    ag = cv2.cvtColor(a, cv2.COLOR_BGR2GRAY)
+    cg = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY)
+
+    # Sample the inland/shore half opposite the ocean.
+    tx0 = 400 if ocean_side == "left" else 110
+    ty0, tw, th = 110, 130, 110
+    tpl = ag[ty0 : ty0 + th, tx0 : tx0 + tw]
+    if float(np.std(tpl)) < 11.0:
+        return (False, 0.0, 0)
+
+    pad_x, pad_y = 52, 30
+    sx0, sy0 = max(0, tx0 - pad_x), max(0, ty0 - pad_y)
+    sx1, sy1 = min(640, tx0 + tw + pad_x), min(360, ty0 + th + pad_y)
+    search = cg[sy0:sy1, sx0:sx1]
+    res = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
+    _, mv, _, ml = cv2.minMaxLoc(res)
+    score = float(mv)
+    dy_1280 = ((sy0 + int(ml[1])) - ty0) * 2
+    stuck = score >= 0.76 and abs(dy_1280) <= 28
+    return (stuck, score, dy_1280)
+
+
 def sky_visible_ratio(frame: np.ndarray) -> float:
     """Return sky pixel fraction in the top band (should be ~0 in full top-down view)."""
     hsv = cv2.cvtColor(frame[60:220, 140:1140], cv2.COLOR_BGR2HSV)

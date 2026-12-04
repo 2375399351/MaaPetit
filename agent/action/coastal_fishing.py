@@ -38,6 +38,7 @@ from coastal_vision import (
     FishShadow,
     aim_and_cast_reticle,
     analyze_coastline,
+    anchor_still_stuck,
     coastal_scene_motion,
     detect_fish_shadows,
     detect_ocean_side,
@@ -429,16 +430,17 @@ class CoastalFishingAction(CustomAction):
             adapter._up(back_b)
 
         new_side = "right" if old_ocean_side == "left" else "left"
-        # Turn away from the old water side (right when old ocean was on left, left when on right).
-        turn_sign = 1 if old_ocean_side == "left" else -1
+        # Turn toward the old ocean side (left when old ocean was on left, right when on right):
+        # sweeps cleanly across open water in ~90-150 deg instead of ~240-270 deg across inland cliffs/piers.
+        turn_sign = -1 if old_ocean_side == "left" else 1
 
-        for step in range(1, 17):
+        for step in range(1, 16):
             if runtime.stopped:
                 return new_side
             relative_camera(runtime.controller, turn_sign * 210, 0)
             runtime.sleep(0.085)
-            # Only check alignment after rotating past ~100 deg so we don't lock onto the old direction.
-            if step >= 5:
+            # Check alignment once rotated past ~65 deg so angled pier/boulder corners settle in ~90-120 deg.
+            if step >= 3:
                 frame = runtime.capture()
                 ocean = segment_open_ocean(frame)
                 coast = analyze_coastline(
@@ -502,6 +504,8 @@ class CoastalFishingAction(CustomAction):
         skip_fish_until = 0.0
         prev_motion_frame = None
         prev_motion_at = 0.0
+        anchor_frame = None
+        anchor_at = 0.0
         last_bag_check_at = 0.0
         last_pitch_keep_at = task_time.monotonic()
         last_err_x = 0.0
@@ -543,6 +547,7 @@ class CoastalFishingAction(CustomAction):
                         walking = False
                     runtime.press_key("skip", post_delay=0.45)
                     prev_motion_frame = None
+                    anchor_frame = None
                     continue
 
                 # 3. Pre-patrol zero-hunger check.
@@ -555,6 +560,7 @@ class CoastalFishingAction(CustomAction):
                 if eat_inc > 0:
                     walking = False
                     prev_motion_frame = None
+                    anchor_frame = None
 
                 # 4. Non-blocking periodic downward pitch keep-down (never stops walking or loops on bright surf foam).
                 if now - last_pitch_keep_at >= 6.0:
@@ -590,6 +596,7 @@ class CoastalFishingAction(CustomAction):
                                 runtime.log("换视角二次确认未见鱼影（疑似水面反光或岸边阴影），继续沿海岸巡逻。", detail=True)
                                 skip_fish_until = task_time.monotonic() + 0.9
                                 prev_motion_frame = None
+                                anchor_frame = None
                                 continue
                             best_fish = verified_fish
 
@@ -608,6 +615,7 @@ class CoastalFishingAction(CustomAction):
                             )
                             last_bag_check_at = 0.0
                             prev_motion_frame = None
+                            anchor_frame = None
                             stall_ticks = 0
                             lost_coast_ticks = 0
 
@@ -690,6 +698,7 @@ class CoastalFishingAction(CustomAction):
                         lost_coast_ticks = 0
                         stall_ticks = 0
                         prev_motion_frame = None
+                        anchor_frame = None
                         continue
                     # Gently yaw back toward the expected ocean side to re-acquire shoreline.
                     search_dx = -130 if ocean_side == "left" else 130
@@ -708,13 +717,14 @@ class CoastalFishingAction(CustomAction):
                     relative_camera(runtime.controller, dx, 0)
                     last_err_x = err_x
                     prev_motion_frame = None
+                    anchor_frame = None
                     runtime.sleep(0.10)
                     continue
 
-                if abs(err_x) > 28.0:
-                    gain = 0.22 if (last_err_x * err_x < 0 and abs(last_err_x) < 180.0) else 0.30
+                if abs(err_x) > 38.0:
+                    gain = 0.20 if (last_err_x * err_x < 0 and abs(last_err_x) < 180.0) else 0.28
                     dx = int(max(-145, min(145, round(err_x * gain))))
-                    if abs(dx) >= 10:
+                    if abs(dx) >= 12:
                         relative_camera(runtime.controller, dx, 0)
                 last_err_x = err_x
 
@@ -724,9 +734,30 @@ class CoastalFishingAction(CustomAction):
                     walking = True
                     prev_motion_frame = frame
                     prev_motion_at = now
+                    anchor_frame = frame
+                    anchor_at = now
                     stall_ticks = 0
 
-                # 8. Static-shore motion stall detection -> one sidestep try, then 180-deg turnaround.
+                # 8. Dual-timescale stall detection:
+                #    - Short-term (0.40s) dry-shore diff catches dead stops quickly.
+                #    - Long-baseline (1.80s) anchor patch match catches boulder/pier traps
+                #      even when surf waves make the camera wiggle left/right.
+                trigger_turnaround = False
+                if anchor_frame is None:
+                    anchor_frame = frame
+                    anchor_at = now
+                elif now - anchor_at >= 1.80:
+                    still_same, anc_score, anc_dy = anchor_still_stuck(anchor_frame, frame, ocean_side)
+                    anchor_frame = frame
+                    anchor_at = now
+                    if still_same:
+                        runtime.log(
+                            f"长周期画面锚点未前进（相似度 {anc_score:.2f}, 纵向位移 {anc_dy}px），判定受阻。",
+                            detail=True,
+                        )
+                        stall_ticks = max(stall_ticks + 2, 2 if not sidestep_tried else 4)
+                        free_walk_ticks = 0
+
                 if prev_motion_frame is None:
                     prev_motion_frame = frame
                     prev_motion_at = now
@@ -743,37 +774,44 @@ class CoastalFishingAction(CustomAction):
                         stall_ticks += 1
                         free_walk_ticks = 0
                     else:
-                        stall_ticks = 0
+                        if stall_ticks < 2:
+                            stall_ticks = 0
                         free_walk_ticks += 1
                         if free_walk_ticks >= 5:
                             sidestep_tried = False
+                            stall_ticks = 0
 
-                    if stall_ticks == 2 and not sidestep_tried:
-                        # Minor obstacle / pebble: try one short inland sidestep + hop.
-                        sidestep_tried = True
-                        inland_b = right_b if ocean_side == "left" else left_b
-                        adapter._down(inland_b)
-                        try:
-                            adapter.wait(0.35, restore=False)
-                        finally:
-                            adapter._up(inland_b)
-                        adapter._down(jump_b)
-                        try:
-                            adapter.wait(0.06, restore=False)
-                        finally:
-                            adapter._up(jump_b)
-                        prev_motion_frame = None
-                    elif stall_ticks >= 4:
-                        walking = False
-                        ocean_side = self._turn_around(
-                            runtime, adapter, ocean_side, desired_offset_px=desired_offset_px
-                        )
-                        turnarounds += 1
-                        stall_ticks = 0
-                        sidestep_tried = False
-                        free_walk_ticks = 0
-                        prev_motion_frame = None
-                        continue
+                if stall_ticks == 2 and not sidestep_tried:
+                    # Minor obstacle / pebble: try one short inland sidestep + hop.
+                    sidestep_tried = True
+                    inland_b = right_b if ocean_side == "left" else left_b
+                    adapter._down(inland_b)
+                    try:
+                        adapter.wait(0.35, restore=False)
+                    finally:
+                        adapter._up(inland_b)
+                    adapter._down(jump_b)
+                    try:
+                        adapter.wait(0.06, restore=False)
+                    finally:
+                        adapter._up(jump_b)
+                    prev_motion_frame = None
+                    anchor_frame = None
+                elif stall_ticks >= 4:
+                    trigger_turnaround = True
+
+                if trigger_turnaround:
+                    walking = False
+                    ocean_side = self._turn_around(
+                        runtime, adapter, ocean_side, desired_offset_px=desired_offset_px
+                    )
+                    turnarounds += 1
+                    stall_ticks = 0
+                    sidestep_tried = False
+                    free_walk_ticks = 0
+                    prev_motion_frame = None
+                    anchor_frame = None
+                    continue
 
                 runtime.sleep(0.08)
         finally:
