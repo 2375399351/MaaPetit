@@ -8,6 +8,9 @@ Every coordinate, ROI, and template in this module is calibrated from real
 """
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
+import json
 from pathlib import Path
 import re
 
@@ -15,6 +18,7 @@ import cv2
 import numpy as np
 from maa.custom_action import CustomAction
 
+from account_state import load_account_state, save_account_state
 from client_config import parse_custom_param
 from daily.runtime import RESOURCE, Runtime
 from registration import agent_action
@@ -63,9 +67,25 @@ FOOTPRINTS_CARDS_ROI = (140, 140, 1080, 560)
 FOOTPRINTS_JUMP_BTN_ROI = (1130, 590, 120, 115)
 FOOTPRINTS_JUMP_BTN_PT = (1191, 650)
 
+PHONE_SETTINGS_FALLBACK = (163, 615)
+SETTINGS_HEADER_ROI = (40, 15, 200, 85)
+SETTINGS_TOP_PILL_ROI = (485, 10, 315, 75)
+SETTINGS_ACCOUNT_FALLBACK = (751, 44)
+REDEEM_GO_ROI = (960, 180, 240, 90)
+REDEEM_GO_FALLBACK = (1084, 220)
+REDEEM_MODAL_TITLE_ROI = (480, 185, 320, 60)
+REDEEM_INPUT_PT = (580, 322)
+REDEEM_PASTE_PT = (793, 322)
+REDEEM_SUBMIT_ROI = (520, 410, 240, 85)
+REDEEM_SUBMIT_FALLBACK = (639, 449)
+REDEEM_RESULT_TEXT_ROI = (410, 250, 460, 150)
+REDEEM_CONFIRM_ROI = (520, 420, 240, 85)
+REDEEM_CONFIRM_FALLBACK = (639, 458)
+REDEEM_MODAL_CLOSE_PT = (859, 212)
+
 PHONE_APP_KEYWORDS = ("活动中心", "络米足迹", "奇物商城", "星订单", "万象收藏", "备忘录")
 MAIN_HUD_KEYWORDS = ("星湾", "络米足迹", "背包")
-REWARD_POPUP_KEYWORDS = ("点击空白处继续", "点击任意位置继续", "点击继续", "获得物品", "恭喜获得")
+REWARD_POPUP_KEYWORDS = ("点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续", "获得物品", "恭喜获得")
 SAFE_CLAIM_KEYWORDS = ("一键领取", "全部领取", "领取全部", "领取奖励", "领奖", "签到", "领取")
 FORBIDDEN_BUTTON_KEYWORDS = ("购买", "充值", "前往", "去完成", "解锁", "兑换", "抽取", "祈愿")
 
@@ -295,17 +315,21 @@ class ClaimEventsAction(CustomAction):
         frame = runtime.capture()
         in_events = runtime.find_text("活动中心", roi=EVENTS_HEADER_ROI, frame=frame) is not None
         if not in_events:
-            if not _ensure_phone_open(runtime):
-                runtime.log("未能打开手机界面，跳过活动中心。")
-                return False
-            if runtime.click_text("活动中心", roi=PHONE_APPS_ROI, post_delay=1.0) is None:
-                runtime.log("未在手机界面识别到「活动中心」，已安全返回。")
-                _return_to_main_hud(runtime)
-                return False
-            if runtime.wait_for_text("活动中心", roi=EVENTS_HEADER_ROI, timeout=4.5) is None:
-                runtime.log("未能进入活动中心，已安全返回。")
-                _return_to_main_hud(runtime)
-                return False
+            # Official HUD shortcut: F2 (VK 113) opens 活动中心 directly from main HUD.
+            if _is_main_hud(runtime, frame):
+                runtime.press_key(113, post_delay=1.0)
+            if runtime.wait_for_text("活动中心", roi=EVENTS_HEADER_ROI, timeout=2.5) is None:
+                if not _ensure_phone_open(runtime):
+                    runtime.log("未能打开手机界面，跳过活动中心。")
+                    return False
+                if runtime.click_text("活动中心", roi=PHONE_APPS_ROI, post_delay=1.0) is None:
+                    runtime.log("未在手机界面识别到「活动中心」，已安全返回。")
+                    _return_to_main_hud(runtime)
+                    return False
+                if runtime.wait_for_text("活动中心", roi=EVENTS_HEADER_ROI, timeout=4.5) is None:
+                    runtime.log("未能进入活动中心，已安全返回。")
+                    _return_to_main_hud(runtime)
+                    return False
 
         total_claimed = 0
         visited_labels: set[str] = set()
@@ -510,4 +534,230 @@ class ClaimFootprintsAction(CustomAction):
 
         _return_to_main_hud(runtime)
         runtime.log(f"【领取足迹手册】完成：共领取 {claimed} 项足迹奖励。")
+        return True
+
+
+def _set_clipboard_text(text: str) -> bool:
+    """Write UTF-16LE text to the Windows clipboard for IME-safe one-click pasting."""
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+    encoded = (text + "\0").encode("utf-16-le")
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            break
+        task_time.sleep(0.05)
+    else:
+        return False
+
+    hmem = None
+    try:
+        user32.EmptyClipboard()
+        hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
+        if not hmem:
+            return False
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            kernel32.GlobalFree(hmem)
+            return False
+        try:
+            ctypes.memmove(ptr, encoded, len(encoded))
+        finally:
+            kernel32.GlobalUnlock(hmem)
+        if not user32.SetClipboardData(CF_UNICODETEXT, hmem):
+            kernel32.GlobalFree(hmem)
+            return False
+        hmem = None  # Clipboard owns handle now
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+def _parse_redeem_codes(raw: str) -> list[str]:
+    tokens = re.split(r"[\s,，;；|、]+", str(raw or "").strip())
+    seen: set[str] = set()
+    codes: list[str] = []
+    for tok in tokens:
+        code = tok.strip()
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        codes.append(code)
+    return codes
+
+
+def _load_builtin_redeem_codes() -> list[str]:
+    path = RESOURCE / "data" / "redeem_codes.json"
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return []
+    raw = data.get("codes") if isinstance(data, dict) else data
+    if not isinstance(raw, list):
+        return []
+    return _parse_redeem_codes(" ".join(str(x) for x in raw if x))
+
+
+def _load_done_redeem_codes() -> set[str]:
+    state = load_account_state()
+    uid = str(state.get("current_uid") or "default")
+    bucket = state.get("accounts", {}).get(uid, {}) if isinstance(state.get("accounts"), dict) else {}
+    done = bucket.get("redeemed_codes", []) if isinstance(bucket, dict) else []
+    return {str(c).strip() for c in done if str(c).strip()}
+
+
+def _mark_redeem_code_done(code: str) -> None:
+    state = load_account_state()
+    uid = str(state.get("current_uid") or "default")
+    accounts = state.setdefault("accounts", {})
+    if not isinstance(accounts, dict):
+        accounts = {}
+        state["accounts"] = accounts
+    bucket = accounts.setdefault(uid, {})
+    if not isinstance(bucket, dict):
+        bucket = {}
+        accounts[uid] = bucket
+    done = bucket.setdefault("redeemed_codes", [])
+    if not isinstance(done, list):
+        done = []
+        bucket["redeemed_codes"] = done
+    if code not in done:
+        done.append(code)
+    save_account_state(state)
+
+
+REDEEM_TERMINAL_KEYWORDS = ("成功", "已使用", "已兑换", "已领取", "重复", "过期", "失效", "无效", "不存在", "上限")
+
+
+@agent_action("maapetit.redeem_codes")
+class RedeemCodesAction(CustomAction):
+    """Redeem built-in and custom gift codes via 手机 -> 设置 -> 账号 -> 前往兑换."""
+
+    def run(self, context, argv):
+        runtime = Runtime(context)
+        params = parse_custom_param(argv.custom_action_param)
+        use_builtin = bool(params.get("use_builtin", True))
+        custom_codes = _parse_redeem_codes(str(params.get("codes") or ""))
+        done_codes = _load_done_redeem_codes()
+
+        codes: list[str] = []
+        skipped_builtin = 0
+        if use_builtin:
+            for c in _load_builtin_redeem_codes():
+                if c in done_codes:
+                    skipped_builtin += 1
+                    continue
+                if c not in codes:
+                    codes.append(c)
+        for c in custom_codes:
+            if c not in codes:
+                codes.append(c)
+
+        if not codes:
+            if skipped_builtin > 0:
+                runtime.log(f"【兑换码兑换】内置 {skipped_builtin} 个兑换码均已记录兑换过，无需重复兑换。")
+            else:
+                runtime.log("未填写兑换码且未启用内置兑换码，已跳过。")
+            return True
+
+        gear_tpl = _load_bgr("ui/phone_settings.png")
+        acct_tpl = _load_bgr("ui/settings_account.png")
+
+        skip_note = f"（已跳过 {skipped_builtin} 个已兑换内置码）" if skipped_builtin else ""
+        runtime.log(f"开始执行【兑换码兑换】（待提交 {len(codes)} 个{skip_note}）……")
+
+        # 1. Navigate to 设置 -> 账号
+        frame = runtime.capture()
+        in_account = runtime.find_text("前往兑换", roi=REDEEM_GO_ROI, frame=frame) is not None
+        if not in_account:
+            in_settings = runtime.find_text("设置", roi=SETTINGS_HEADER_ROI, frame=frame) is not None
+            if not in_settings:
+                if not _ensure_phone_open(runtime):
+                    runtime.log("未能打开手机界面，跳过兑换码兑换。")
+                    return False
+                frame = runtime.capture()
+                gear_pt = _match_template_center(frame, gear_tpl, PHONE_DOCK_ROI, threshold=0.74) or PHONE_SETTINGS_FALLBACK
+                runtime.click(gear_pt[0], gear_pt[1], post_delay=0.9)
+                if runtime.wait_for_text("设置", roi=SETTINGS_HEADER_ROI, timeout=4.0) is None:
+                    runtime.log("未能进入设置界面，已安全返回。")
+                    _return_to_main_hud(runtime)
+                    return False
+
+            # Click Account tab (5th icon in top-center pill)
+            frame = runtime.capture()
+            if runtime.find_text("前往兑换", roi=REDEEM_GO_ROI, frame=frame) is None:
+                acct_pt = _match_template_center(frame, acct_tpl, SETTINGS_TOP_PILL_ROI, threshold=0.72) or SETTINGS_ACCOUNT_FALLBACK
+                runtime.click(acct_pt[0], acct_pt[1], post_delay=0.75)
+                if runtime.wait_for_text("前往兑换", roi=REDEEM_GO_ROI, timeout=3.5) is None:
+                    runtime.log("未在设置→账号页找到「前往兑换」，已安全返回。")
+                    _return_to_main_hud(runtime)
+                    return False
+
+        # 2. Redeem each code sequentially using the built-in paste button (IME-safe!).
+        succeeded = 0
+        for idx, code in enumerate(codes, 1):
+            if runtime.stopped:
+                return False
+
+            if runtime.click_text("前往兑换", roi=REDEEM_GO_ROI, post_delay=0.65) is None:
+                runtime.click(REDEEM_GO_FALLBACK[0], REDEEM_GO_FALLBACK[1], post_delay=0.65)
+
+            if runtime.wait_for_text(("请输入兑换码", "输入兑换码"), roi=(420, 180, 440, 180), timeout=3.5) is None:
+                runtime.log(f"第 {idx} 个兑换码（{code}）未弹出输入框，跳过。")
+                continue
+
+            pasted = _set_clipboard_text(code)
+            if pasted:
+                runtime.click(REDEEM_PASTE_PT[0], REDEEM_PASTE_PT[1], post_delay=0.45)
+            else:
+                runtime.click(REDEEM_INPUT_PT[0], REDEEM_INPUT_PT[1], post_delay=0.25)
+                runtime.controller.post_input_text(code).wait()
+                runtime.sleep(0.35)
+
+            # Click 兑换
+            if runtime.click_text("兑换", roi=REDEEM_SUBMIT_ROI, post_delay=0.9, exact=True) is None:
+                runtime.click(REDEEM_SUBMIT_FALLBACK[0], REDEEM_SUBMIT_FALLBACK[1], post_delay=0.9)
+
+            # Wait for 兑换提示 result dialog and read message
+            result_hit = runtime.wait_for_text(("兑换提示", "确认"), roi=(420, 180, 440, 340), timeout=4.5)
+            msg_text = ""
+            if result_hit is not None:
+                res_frame = runtime.capture()
+                body_hits = runtime.ocr(roi=REDEEM_RESULT_TEXT_ROI, frame=res_frame)
+                msg_text = " ".join(h.text.strip() for h in body_hits if h.text.strip())
+                if "成功" in msg_text:
+                    succeeded += 1
+                if any(kw in msg_text for kw in REDEEM_TERMINAL_KEYWORDS):
+                    _mark_redeem_code_done(code)
+                runtime.log(f"兑换码 {code}：{msg_text or '已提交'}", detail=True)
+                if runtime.click_text("确认", roi=REDEEM_CONFIRM_ROI, post_delay=0.65, exact=True) is None:
+                    runtime.click(REDEEM_CONFIRM_FALLBACK[0], REDEEM_CONFIRM_FALLBACK[1], post_delay=0.65)
+            else:
+                runtime.log(f"兑换码 {code} 未检测到结果弹窗，关闭输入框继续。", detail=True)
+                runtime.click(REDEEM_MODAL_CLOSE_PT[0], REDEEM_MODAL_CLOSE_PT[1], post_delay=0.5)
+
+        _return_to_main_hud(runtime)
+        runtime.log(f"【兑换码兑换】完成：共提交 {len(codes)} 个，成功 {succeeded} 个（奖励请前往飞件箱领取）。")
         return True

@@ -75,6 +75,16 @@ class ForegroundInput:
         self.user32.MapVirtualKeyW.restype = wintypes.UINT
         self.user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         self.user32.PostMessageW.restype = wintypes.BOOL
+        self.user32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        self.user32.SendMessageTimeoutW.restype = ctypes.c_size_t
         self.user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         self.user32.GetClientRect.restype = wintypes.BOOL
         self.user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
@@ -126,21 +136,36 @@ class ForegroundInput:
                     raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
                 time.sleep(.05)
 
-    def _wake_background_window(self):
-        """Notify an unfocused Unity window's WndProc without stealing OS focus."""
+    def _wake_background_window(self, pause=None):
+        """Notify an unfocused Unity window via WM_ACTIVATE(WA_ACTIVE) without stealing OS focus.
+
+        Follows MaaFramework (`InputUtils.h::send_activate_message`) and BetterGI
+        (`PostMessageSimulator.Activate`): deliver WM_ACTIVATE synchronously (with a
+        short timeout so a hung window can never block us) and yield ~15ms so Unity's
+        WndProc updates its active flag before the input message arrives.
+        """
         if not self.foreground():
-            # WM_ACTIVATE(WA_ACTIVE=1) + WM_SETFOCUS let Unity's WndProc process
-            # window-scoped key/mouse messages without changing Z-order or OS focus.
-            self.user32.PostMessageW(self.hwnd, 0x0006, 1, 0)
-            self.user32.PostMessageW(self.hwnd, 0x0007, 0, 0)
+            result = ctypes.c_size_t(0)
+            # SMTO_ABORTIFHUNG = 0x0002, timeout = 50ms
+            ok = self.user32.SendMessageTimeoutW(
+                self.hwnd, 0x0006, 1, 0, 0x0002, 50, ctypes.byref(result)
+            )
+            if not ok:
+                self.user32.PostMessageW(self.hwnd, 0x0006, 1, 0)
+            if pause is not None:
+                pause(0.015)
+            else:
+                time.sleep(0.015)
 
     def click_window_key(self, key, pause, seconds=.05):
-        """Post a key pulse to the connected window without global input/focus."""
+        """Post a window-scoped key pulse (WM_ACTIVATE + WM_KEYDOWN + WM_CHAR + WM_KEYUP)."""
         if type(key) is not int or not 0 < key < 256 or not .01 <= seconds <= 1:
             raise NavigationError("后台按键参数无效。")
         if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
             return False
-        self._wake_background_window()
+        self._wake_background_window(pause)
+        if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
+            return False
         scan = self.user32.MapVirtualKeyW(key, 4)  # MAPVK_VK_TO_VSC_EX
         extended = (scan >> 8) in (0xE0, 0xE1)
         flags = 1 | ((scan & 0xFF) << 16) | (int(extended) << 24)
@@ -148,6 +173,9 @@ class ForegroundInput:
         down, up = (0x0104, 0x0105) if key in (18, 164, 165) else (0x0100, 0x0101)
         if not self.user32.PostMessageW(self.hwnd, down, key, flags):
             raise NavigationError(f"无法向游戏窗口发送后台按键（错误 {ctypes.get_last_error()}）。")
+        # Mirror BetterGI's PostMessageSimulator: emit WM_CHAR for character/space keys.
+        if down == 0x0100 and (key == 0x20 or 0x30 <= key <= 0x5A):
+            self.user32.PostMessageW(self.hwnd, 0x0102, key, flags)
         try:
             return pause(seconds)
         finally:
@@ -157,7 +185,7 @@ class ForegroundInput:
                 if not self.user32.PostMessageW(self.hwnd, up, key, flags | 0xC0000000):
                     raise NavigationError(f"无法释放游戏窗口的后台按键（错误 {ctypes.get_last_error()}）。")
 
-    def click_window_pos(self, x, y, pause, seconds=.05, *, ref_size=(1280, 720)):
+    def click_window_pos(self, x, y, pause, seconds=.06, *, ref_size=(1280, 720)):
         """Post a window-scoped left click without moving the real cursor or stealing focus."""
         if not .01 <= seconds <= 1:
             raise NavigationError("后台点击时长参数无效。")
@@ -174,12 +202,8 @@ class ForegroundInput:
         px = max(0, min(width - 1, int(round(float(x) * width / ref_w))))
         py = max(0, min(height - 1, int(round(float(y) * height / ref_h))))
         lparam = ((py & 0xFFFF) << 16) | (px & 0xFFFF)
-        self._wake_background_window()
-        # WM_MOUSEMOVE -> WM_LBUTTONDOWN -> WM_LBUTTONUP (window-only, no focus change).
-        self.user32.PostMessageW(self.hwnd, 0x0200, 0, lparam)
-        if not pause(0.025):
-            return False
-        if not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
+        self._wake_background_window(pause)
+        if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
             return False
         if not self.user32.PostMessageW(self.hwnd, 0x0201, 0x0001, lparam):
             raise NavigationError(f"无法向游戏窗口发送后台点击（错误 {ctypes.get_last_error()}）。")

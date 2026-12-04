@@ -5,11 +5,21 @@
   "version": "0.1.2",
   "welcome": "欢迎使用 MaaPetit！本工具用于《星布谷地》（Petit Planet）自动化，基于 MaaFramework 构建。",
   "description": "《星布谷地》（Petit Planet）自动化小助手",
-  "contact": "https://github.com/architect9331/MaaPetit",
+  "contact": "QQ群：1131051992 · https://github.com/architect9331/MaaPetit/issues",
   "license": "AGPL-3.0-only AND LGPL-3.0-only AND Apache-2.0 AND MIT",
   "github": "https://github.com/architect9331/MaaPetit",
   "mirrorchyan_rid": "MaaPetit",
   "mirrorchyan_multiplatform": false,
+  "telemetry": {
+    "sentry": {
+      "dsn": "https://8d5a1a5b83cf3a015f89b2625dc8579d@o4512306542936064.ingest.us.sentry.io/4512542352146432",
+      "environment": "production",
+      "tracing": true,
+      "traces_sample_rate": 1.0,
+      "node_trace_sample_rate": 0.1,
+      "failure_attachments_sample_rate": 1.0
+    }
+  },
   "auto_update_ui": true,
   "auto_update_maafw": true,
   "icon": "resource/icon.png",

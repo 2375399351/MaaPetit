@@ -7,34 +7,42 @@ import re
 from client_config import node_action_params
 
 
-# Semantic bindings for 《星布谷地》(Petit Planet) PC client.
-# Exact in-game defaults for some shortcuts are stored in encrypted AssetBundles,
-# so UI-configurable bindings override these fallbacks via MaaPetit_Key_* nodes.
+# Official fixed PC control bindings for 《星布谷地》(Petit Planet), verified from
+# in-game Settings -> Control screenshots (custom key rebinding not yet supported).
 DEFAULTS: dict[str, tuple[str, str]] = {
     # Core UI & Phone shortcuts
-    "phone": ("Tab", "手机"),
-    "map": ("M", "地图"),
-    "backpack": ("B", "背包"),
+    "phone": ("Esc", "手机"),
+    "menu": ("Esc", "关闭当前界面"),
+    "tool_ring": ("Tab", "工具环"),
+    "backpack": ("E", "背包"),
     "footprints": ("L", "络米足迹"),
-    "memo": ("J", "备忘录／任务"),
-    "camera": ("P", "相机"),
-    "chat": ("Enter", "打开聊天"),
-    "menu": ("Esc", "菜单／返回"),
+    "star_bay": ("X", "星湾"),
+    "camera": ("C", "相机"),
+    "map": ("M", "地图"),
+    "memo": ("J", "备忘录"),
+    "emote": ("Q", "表情动作"),
+    "action_wheel": ("Q", "表情动作"),
+    "chat": ("Enter", "聊天打字"),
+    "life_guide": ("G", "生活指南"),
+    "events": ("F2", "活动中心"),
+    "gacha": ("F3", "星海唤舟"),
     # World interaction & tools
     "interact": ("F", "交互／拾取"),
-    "tool_ring": ("T", "工具环"),
-    "action_wheel": ("G", "反应动作"),
     "skip": ("F", "跳过／推进对话"),
-    "sprint": ("Shift", "加速走"),
-    "jump": ("Space", "跳跃／跨越"),
+    "jump": ("Space", "翻越"),
+    "food": ("Z", "便携餐食"),
+    "cursor": ("Alt", "显示鼠标"),
+    "stow_tool": ("R", "快速收起工具"),
+    "slow_walk": ("LCtrl", "慢走"),
+    "sprint": ("MouseRight", "冲刺／取消冲刺"),
     # Movement
-    "forward": ("W", "前进"),
-    "left": ("A", "左移"),
-    "backward": ("S", "后退"),
-    "right": ("D", "右移"),
+    "forward": ("W", "移动（上）"),
+    "left": ("A", "移动（左）"),
+    "backward": ("S", "移动（下）"),
+    "right": ("D", "移动（右）"),
     # Primary / secondary tool actions
-    "primary_action": ("MouseLeft", "主要动作／使用工具"),
-    "secondary_action": ("MouseRight", "次要动作／取消"),
+    "primary_action": ("MouseLeft", "使用手持工具"),
+    "secondary_action": ("MouseRight", "冲刺／取消冲刺"),
 }
 
 NODE_ALIASES: dict[str, str] = {

@@ -3,7 +3,7 @@
     "AssistDialogue": {
       "type": "switch",
       "label": "自动对话",
-      "description": "检测到对白气泡时自动按 F 加速显现并推进，遇到对话分支选项自动暂停由你选择。",
+      "description": "检测到对白气泡时自动按推进键加速显现并推进，遇到对话选项按设置处理。",
       "default_case": "Yes",
       "cases": [
         {
@@ -22,6 +22,66 @@
           "label": "关闭",
           "pipeline_override": {
             "MaaPetit_Assist_Dialogue": {
+              "custom_action_param": {
+                "value": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AssistPickup": {
+      "type": "switch",
+      "label": "自动拾取",
+      "description": "跑图经过杂草、果实、掉落物等弹出「[F] 拾取 / 采集 / 收获」提示时自动按交互键拾取，绝不误触 NPC 对话。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "MaaPetit_Assist_Pickup": {
+              "custom_action_param": {
+                "value": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_Assist_Pickup": {
+              "custom_action_param": {
+                "value": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AssistFishing": {
+      "type": "switch",
+      "label": "自动提竿",
+      "description": "手动抛竿后常驻监测咬钩图标，鱼上钩时自动按住左键收线并在鱼线变红时自动松手防断线，收竿后自动松开。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "MaaPetit_Assist_Fishing": {
+              "custom_action_param": {
+                "value": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_Assist_Fishing": {
               "custom_action_param": {
                 "value": false
               }

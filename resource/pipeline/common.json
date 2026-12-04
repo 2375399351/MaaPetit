@@ -63,11 +63,12 @@
   "MaaPetit_RewardLayer": {
     "recognition": "OCR",
     "expected": [
+      "点击屏幕继续",
       "点击空白处继续",
       "点击任意位置继续",
       "点击继续",
-      "领取奖励",
-      "种星月卡"
+      "获得物品",
+      "领取奖励"
     ],
     "roi": [
       180,
@@ -165,6 +166,16 @@
     "custom_action": "maapetit.claim_bazaar_daily",
     "custom_action_param": {},
     "timeout": 90000
+  },
+  "MaaPetit_RedeemCodes": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.redeem_codes",
+    "custom_action_param": {
+      "use_builtin": true,
+      "codes": ""
+    },
+    "timeout": 180000
   },
   "MaaPetit_Fishing": {
     "recognition": "DirectHit",

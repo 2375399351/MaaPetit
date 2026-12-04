@@ -16,5 +16,19 @@
     "custom_action_param": {
       "mode": "first"
     }
+  },
+  "MaaPetit_Assist_Pickup": {
+    "action": "Custom",
+    "custom_action": "maapetit.feature_settings",
+    "custom_action_param": {
+      "value": false
+    }
+  },
+  "MaaPetit_Assist_Fishing": {
+    "action": "Custom",
+    "custom_action": "maapetit.feature_settings",
+    "custom_action_param": {
+      "value": false
+    }
   }
 }

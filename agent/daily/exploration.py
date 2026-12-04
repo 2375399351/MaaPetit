@@ -51,6 +51,128 @@ ARROW_CC_THRESHOLD = 0.72
 DOTS_SQ_THRESHOLD = 0.91
 DOTS_CC_THRESHOLD = 0.75
 
+# Calibrated 1280x720 ROIs for `[F] 拾取` / `[F] 采集` interact prompt column.
+INTERACT_F_ROI = (830, 340, 50, 180)
+PICKUP_PILL_X = 865
+PICKUP_PILL_W = 220
+INTERACT_F_CC_THRESHOLD = 0.84
+INTERACT_F_SQ_THRESHOLD = 0.86
+PICKUP_TEXT_CC_THRESHOLD = 0.86
+PICKUP_TEXT_SQ_THRESHOLD = 0.88
+SAFE_PICKUP_LABELS = frozenset({
+    "拾取",
+    "采集",
+    "收获",
+    "摘取",
+    "捡取",
+    "拾起",
+    "挖取",
+    "收取",
+    "拔草",
+    "收集",
+})
+
+
+@dataclass(frozen=True)
+class PickupHit:
+    kind: str  # "template" | "ocr"
+    label: str
+    y: int
+    cc_score: float = 1.0
+    sq_score: float = 1.0
+
+
+class PickupDetector:
+    """Fast (<0.5ms) detector for 《星布谷地》 `[F] 拾取` and safe pickup prompts."""
+
+    def __init__(self, image_root: Path = RESOURCE / "image" / "exploration"):
+        self._image_root = image_root
+        self._f_tpl = self._load_bgr("interact_f.png")
+        self._pickup_tpl = self._load_bgr("pickup_text.png")
+        self._last_rejected_sig: np.ndarray | None = None
+        self._last_rejected_at: float = 0.0
+
+    def _load_bgr(self, filename: str) -> np.ndarray | None:
+        path = self._image_root / filename
+        if not path.is_file():
+            return None
+        raw = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+        return np.ascontiguousarray(raw) if raw is not None and raw.ndim == 3 else None
+
+    @property
+    def ready(self) -> bool:
+        return self._f_tpl is not None or self._pickup_tpl is not None
+
+    @staticmethod
+    def _match_bgr(crop: np.ndarray, tpl: np.ndarray) -> tuple[float, float, int, int]:
+        if crop.shape[0] < tpl.shape[0] or crop.shape[1] < tpl.shape[1]:
+            return (0.0, 0.0, 0, 0)
+        cc_map = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
+        _, cc_val, _, cc_loc = cv2.minMaxLoc(cc_map)
+        lx, ly = int(cc_loc[0]), int(cc_loc[1])
+        patch = crop[ly : ly + tpl.shape[0], lx : lx + tpl.shape[1]]
+        sq_val = float(cv2.matchTemplate(patch, tpl, cv2.TM_SQDIFF_NORMED)[0, 0])
+        return (1.0 - sq_val, float(cc_val), lx, ly)
+
+    @staticmethod
+    def _pill_sig(frame: np.ndarray, fy: int) -> np.ndarray:
+        y1 = max(0, fy - 20)
+        y2 = min(720, fy + 20)
+        crop = frame[y1:y2, 875:1055]
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        return cv2.resize(gray, (36, 10), interpolation=cv2.INTER_AREA).astype(np.int16)
+
+    def reset_cache(self) -> None:
+        self._last_rejected_sig = None
+        self._last_rejected_at = 0.0
+
+    def detect(self, frame: np.ndarray | None, runtime: Runtime | None = None) -> PickupHit | None:
+        if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
+            return None
+
+        fy = 445
+        f_matched = False
+        if self._f_tpl is not None:
+            fx, fy0, fw, fh = INTERACT_F_ROI
+            sq_f, cc_f, _, ly = self._match_bgr(frame[fy0 : fy0 + fh, fx : fx + fw], self._f_tpl)
+            if cc_f < INTERACT_F_CC_THRESHOLD or sq_f < INTERACT_F_SQ_THRESHOLD:
+                self.reset_cache()
+                return None
+            fy = fy0 + ly + self._f_tpl.shape[0] // 2
+            f_matched = True
+
+        # Fast template path (<0.4ms) for `[F] 拾取`.
+        if self._pickup_tpl is not None:
+            ry = max(0, fy - 26)
+            rh = min(52, 720 - ry)
+            crop = frame[ry : ry + rh, PICKUP_PILL_X : PICKUP_PILL_X + PICKUP_PILL_W]
+            sq_p, cc_p, _, _ = self._match_bgr(crop, self._pickup_tpl)
+            if cc_p >= PICKUP_TEXT_CC_THRESHOLD and sq_p >= PICKUP_TEXT_SQ_THRESHOLD:
+                self.reset_cache()
+                return PickupHit("template", "拾取", fy, cc_score=cc_p, sq_score=sq_p)
+
+        # Safe OCR fallback ONLY when `[F]` badge is confirmed and pill changed since last rejected NPC/furniture.
+        if f_matched and runtime is not None:
+            now = wall_time.monotonic()
+            sig = self._pill_sig(frame, fy)
+            if (
+                self._last_rejected_sig is not None
+                and (now - self._last_rejected_at) < 1.5
+                and float(np.abs(sig - self._last_rejected_sig).mean()) < 4.5
+            ):
+                return None
+            ocr_y = max(0, fy - 24)
+            ocr_h = min(48, 720 - ocr_y)
+            hits = runtime.ocr(roi=(875, ocr_y, 195, ocr_h), frame=frame)
+            for hit in hits:
+                label = hit.text.strip()
+                if label in SAFE_PICKUP_LABELS:
+                    self.reset_cache()
+                    return PickupHit("ocr", label, fy)
+            self._last_rejected_sig = sig
+            self._last_rejected_at = now
+        return None
+
 
 @dataclass(frozen=True)
 class DialogueHit:
@@ -262,6 +384,10 @@ class Exploration(Runtime):
 
     FOREGROUND_INTERVAL = 0.25
     BACKGROUND_INTERVAL = 0.55
+    PICKUP_INTERVAL = 0.14
+    PICKUP_COOLDOWN = 0.24
+    FISHING_INTERVAL = 0.08
+    FISHING_COOLDOWN = 0.80
     TYPING_COOLDOWN = 0.30
     TEARDROP_COOLDOWN = 0.48
     CHOICE_COOLDOWN = 0.48
@@ -269,6 +395,8 @@ class Exploration(Runtime):
     def __init__(self, context):
         super().__init__(context)
         self._detector = DialogueDetector()
+        self._pickup = PickupDetector()
+        self._fishing_vision = None
 
     @staticmethod
     def _bubble_text_sig(frame: np.ndarray | None) -> np.ndarray | None:
@@ -319,20 +447,24 @@ class Exploration(Runtime):
             return None
         return frame
 
-    def _advance_dialogue(self, adapter: ForegroundInput, foreground: bool) -> bool:
+    def _advance_dialogue(self, adapter: ForegroundInput, foreground: bool, *, prefer_bg_click: bool = False) -> bool:
         binding = self.game_keys.get("skip")
         if binding.kind == "mouse":
             if foreground:
                 return adapter.click_mouse(binding.code, seconds=0.04)
             # Background mouse advance clicks the center of the dialogue bubble via PostMessageW.
             if binding.code == 0:
-                return adapter.click_window_pos(640, 620, self._assist_pause, seconds=0.04)
+                return adapter.click_window_pos(640, 620, self._assist_pause, seconds=0.06)
             return False
         # Foreground uses Maa's controller input (works with both Legacy and New Unity Input).
-        # Background falls back to window-scoped PostMessageW so user focus is never stolen.
         if foreground:
             return bool(self.controller.post_click_key(binding.code).wait().succeeded)
-        return adapter.click_window_key(binding.code, self._assist_pause, seconds=0.04)
+        # Background: prefer WM_ACTIVATE + WM_KEYDOWN + WM_CHAR + WM_KEYUP, and if the
+        # game ignores background WM_KEYDOWN (e.g. Unity RawInput/New Input System),
+        # fall back to window-scoped WM_LBUTTONDOWN on the dialogue bubble.
+        if prefer_bg_click:
+            return adapter.click_window_pos(640, 620, self._assist_pause, seconds=0.06)
+        return adapter.click_window_key(binding.code, self._assist_pause, seconds=0.06)
 
     def _click_choice(self, adapter: ForegroundInput, box: tuple[int, int, int, int], foreground: bool) -> bool:
         x, y, w, h = box
@@ -342,13 +474,94 @@ class Exploration(Runtime):
             return bool(self.controller.post_click(cx, cy).wait().succeeded)
         return adapter.click_window_pos(cx, cy, self._assist_pause, seconds=0.05)
 
+    def _trigger_pickup(self, adapter: ForegroundInput, foreground: bool) -> bool:
+        if not foreground:
+            return False
+        binding = self.game_keys.get("interact")
+        if binding.kind == "mouse":
+            return adapter.click_mouse(binding.code, seconds=0.04)
+        return bool(self.controller.post_click_key(binding.code).wait().succeeded)
+
+    def _run_auto_reel(self, adapter: ForegroundInput, vision) -> tuple[str, int]:
+        """Hold Left Mouse to reel a hooked fish, releasing whenever the red tension line appears."""
+        from action.fishing import _set_left_hold
+
+        reel_start = wall_time.monotonic()
+        reel_deadline = reel_start + 45.0
+        tab_visible_streak = 0
+        red_active = False
+        red_pauses = 0
+        outcome = "timeout"
+
+        try:
+            _set_left_hold(adapter, True)
+            while wall_time.monotonic() < reel_deadline and not self.stopped:
+                if not adapter.window_alive() or not adapter.foreground():
+                    outcome = "focus_lost"
+                    break
+                frame = self._capture_assist()
+                if frame is None:
+                    if not self._assist_pause(0.06):
+                        break
+                    continue
+
+                elapsed = wall_time.monotonic() - reel_start
+
+                # Priority 1: New-catch cream dialogue bubble popped up -> release immediately.
+                if self._detector.ready and self._detector.detect(frame) is not None:
+                    _set_left_hold(adapter, False)
+                    outcome = "new_catch"
+                    break
+
+                # Priority 2: Bottom-right Tab icon returned -> catch completed.
+                if vision.tool_tab_ready and elapsed >= 1.0:
+                    if vision.is_tool_visible(frame):
+                        tab_visible_streak += 1
+                        if tab_visible_streak >= 2:
+                            _set_left_hold(adapter, False)
+                            outcome = "caught"
+                            break
+                    else:
+                        tab_visible_streak = 0
+
+                # Priority 3: Red tension line anti-snap protection.
+                if vision.has_red_line(frame):
+                    _set_left_hold(adapter, False)
+                    if not red_active:
+                        red_active = True
+                        red_pauses += 1
+                    if not self._assist_pause(0.10):
+                        break
+                else:
+                    red_active = False
+                    _set_left_hold(adapter, True)
+                    if not self._assist_pause(0.06):
+                        break
+        finally:
+            _set_left_hold(adapter, False)
+
+        return (outcome, red_pauses)
+
     def run_assist(self) -> bool:
         dialogue_on = self._feature_enabled("MaaPetit_Assist_Dialogue", True)
-        if not dialogue_on:
+        pickup_on = self._feature_enabled("MaaPetit_Assist_Pickup", False)
+        fishing_on = self._feature_enabled("MaaPetit_Assist_Fishing", False)
+        if not dialogue_on and not pickup_on and not fishing_on:
             self.log("未开启任何辅助功能，常驻助手已退出。")
             return True
-        if not self._detector.ready:
-            self.log("缺少自动对话识别模板（resource/image/dialogue/），无法启动自动对话。")
+        if dialogue_on and not self._detector.ready:
+            self.log("缺少自动对话识别模板（resource/image/dialogue/），自动对话将跳过。")
+            dialogue_on = False
+        if pickup_on and not self._pickup.ready:
+            self.log("缺少自动拾取识别模板（resource/image/exploration/），自动拾取将跳过。")
+            pickup_on = False
+        if fishing_on:
+            from action.fishing import FishingVision
+            self._fishing_vision = FishingVision()
+            if not self._fishing_vision.bite_ready:
+                self.log("缺少咬钩图标模板（resource/image/fishing/bite_icon.png），自动提竿将跳过。")
+                fishing_on = False
+        if not dialogue_on and not pickup_on and not fishing_on:
             return False
 
         adapter = self._foreground_input()
@@ -362,23 +575,44 @@ class Exploration(Runtime):
         key_hint = "鼠标左键" if binding.kind == "mouse" else (
             "Space" if binding.code == 32 else chr(binding.code) if 32 < binding.code < 127 else f"VK_{binding.code}"
         )
-        self.log(
-            f"常驻辅助已启动：自动对话（推进键 {key_hint}，选项策略：{choice_labels[choice_mode]}）。"
-        )
+        enabled_desc: list[str] = []
+        if dialogue_on:
+            enabled_desc.append(f"自动对话（推进键 {key_hint}，选项：{choice_labels[choice_mode]}）")
+        if pickup_on:
+            enabled_desc.append("自动拾取（[F] 拾取/采集/收获）")
+        if fishing_on:
+            enabled_desc.append("自动提竿（咬钩自动收线 + 红线防断线）")
+        self.log(f"常驻辅助已启动：{'、'.join(enabled_desc)}。")
 
         session = active_session()
         now = wall_time.monotonic()
-        schedule = PeriodicSchedule(
-            {"dialogue": self.FOREGROUND_INTERVAL},
-            {"dialogue": self.TEARDROP_COOLDOWN},
-            now=now,
-        )
+        intervals: dict[str, float] = {}
+        cooldowns: dict[str, float] = {}
+        if dialogue_on:
+            intervals["dialogue"] = self.FOREGROUND_INTERVAL
+            cooldowns["dialogue"] = self.TEARDROP_COOLDOWN
+        if pickup_on:
+            intervals["pickup"] = self.PICKUP_INTERVAL
+            cooldowns["pickup"] = self.PICKUP_COOLDOWN
+        if fishing_on:
+            intervals["fishing"] = self.FISHING_INTERVAL
+            cooldowns["fishing"] = self.FISHING_COOLDOWN
+        schedule = PeriodicSchedule(intervals, cooldowns, now=now)
+
         advances = 0
+        pickups = 0
+        reels = 0
+        last_dialogue_seen_at = 0.0
         last_teardrop_sig: np.ndarray | None = None
         typing_acted_sig: np.ndarray | None = None
+        bg_key_stall_count = 0
+        bg_key_last_sig: np.ndarray | None = None
+        bg_use_click_fallback = False
 
         def _loop() -> bool:
-            nonlocal advances, last_teardrop_sig, typing_acted_sig
+            nonlocal advances, pickups, reels, last_dialogue_seen_at
+            nonlocal last_teardrop_sig, typing_acted_sig
+            nonlocal bg_key_stall_count, bg_key_last_sig, bg_use_click_fallback
             while not self.stopped:
                 if not adapter.window_alive():
                     raise GameWindowClosed("连接的游戏窗口已经关闭。")
@@ -388,74 +622,153 @@ class Exploration(Runtime):
                     continue
 
                 foreground = adapter.foreground()
-                schedule.intervals["dialogue"] = (
-                    self.FOREGROUND_INTERVAL if foreground else self.BACKGROUND_INTERVAL
-                )
+                if dialogue_on:
+                    schedule.intervals["dialogue"] = (
+                        self.FOREGROUND_INTERVAL if foreground else self.BACKGROUND_INTERVAL
+                    )
+                if pickup_on:
+                    schedule.intervals["pickup"] = self.PICKUP_INTERVAL if foreground else 0.50
+                if fishing_on:
+                    schedule.intervals["fishing"] = self.FISHING_INTERVAL if foreground else 0.50
+
                 now = wall_time.monotonic()
                 due = schedule.due(now)
                 if not due:
                     wait_for = max(0.02, schedule.deadline() - now)
-                    if not self._assist_pause(min(wait_for, 0.15)):
+                    if not self._assist_pause(min(wait_for, 0.08 if fishing_on else 0.12)):
                         break
                     continue
 
                 if adapter.capture_requires_foreground and not foreground:
-                    schedule.checked("dialogue", wall_time.monotonic(), acted=False)
+                    for name in due:
+                        schedule.checked(name, wall_time.monotonic(), acted=False)
                     continue
 
                 frame = self._capture_assist()
-                hit = self._detector.detect(frame)
-                acted = False
-                if hit is None:
-                    last_teardrop_sig = None
-                    typing_acted_sig = None
-                elif not self.stopped and adapter.window_alive():
-                    if hit.kind == "choice":
+                dialogue_active_now = False
+
+                if "dialogue" in due:
+                    hit = self._detector.detect(frame)
+                    acted = False
+                    if hit is None:
                         last_teardrop_sig = None
                         typing_acted_sig = None
-                        should_pick = (
-                            choice_mode == "first"
-                            or (choice_mode == "single" and hit.choice_count == 1)
-                        )
-                        if should_pick and hit.box is not None:
-                            acted = self._click_choice(adapter, hit.box, adapter.foreground())
-                            schedule.cooldowns["dialogue"] = self.CHOICE_COOLDOWN
-                    elif hit.kind == "teardrop":
-                        # Advancing from teardrop (especially on the final line) starts the
-                        # bubble close animation while hiding the teardrop immediately.
-                        # Remember the text signature and wait TEARDROP_COOLDOWN so we never
-                        # fire a stray F onto the main-HUD `[F] NPC` interact prompt.
-                        last_teardrop_sig = self._bubble_text_sig(frame)
-                        typing_acted_sig = None
-                        acted = self._advance_dialogue(adapter, adapter.foreground())
-                        schedule.cooldowns["dialogue"] = self.TEARDROP_COOLDOWN
-                    elif hit.kind == "typing":
-                        sig = self._bubble_text_sig(frame)
-                        # Only speed up typing when the text is genuinely a new line
-                        # (not the closing bubble from the teardrop we just pressed,
-                        # and not repeating F on a line we already sped up).
-                        is_closing_same_line = (
-                            last_teardrop_sig is not None
-                            and not self._sig_changed(last_teardrop_sig, sig)
-                        )
-                        already_sped = (
-                            typing_acted_sig is not None
-                            and not self._sig_changed(typing_acted_sig, sig)
-                        )
-                        if not is_closing_same_line and not already_sped:
-                            acted = self._advance_dialogue(adapter, adapter.foreground())
-                            if acted:
-                                typing_acted_sig = sig
-                                last_teardrop_sig = None
-                                schedule.cooldowns["dialogue"] = self.TYPING_COOLDOWN
-                    if acted:
-                        advances += 1
-                        if advances == 1 or advances % 25 == 0:
-                            self.log(
-                                f"自动对话已触发 {advances} 次（最近状态：{hit.kind} / {hit.template}）。",
-                                detail=True,
+                        bg_key_stall_count = 0
+                        bg_key_last_sig = None
+                    elif not self.stopped and adapter.window_alive():
+                        dialogue_active_now = True
+                        last_dialogue_seen_at = wall_time.monotonic()
+                        is_fg = adapter.foreground()
+                        if hit.kind == "choice":
+                            last_teardrop_sig = None
+                            typing_acted_sig = None
+                            should_pick = (
+                                choice_mode == "first"
+                                or (choice_mode == "single" and hit.choice_count == 1)
                             )
-                schedule.checked("dialogue", wall_time.monotonic(), acted=acted)
+                            if should_pick and hit.box is not None:
+                                acted = self._click_choice(adapter, hit.box, is_fg)
+                                schedule.cooldowns["dialogue"] = self.CHOICE_COOLDOWN
+                        elif hit.kind == "teardrop":
+                            sig = self._bubble_text_sig(frame)
+                            if not is_fg and not bg_use_click_fallback and binding.kind == "key":
+                                if bg_key_last_sig is not None and not self._sig_changed(bg_key_last_sig, sig):
+                                    bg_key_stall_count += 1
+                                    if bg_key_stall_count >= 2:
+                                        bg_use_click_fallback = True
+                                        self.log(
+                                            "后台键盘消息未被游戏响应，已自动切换为后台点击对话框推进。",
+                                            detail=True,
+                                        )
+                                else:
+                                    bg_key_stall_count = 0
+                                bg_key_last_sig = sig
+                            else:
+                                bg_key_stall_count = 0
+                                bg_key_last_sig = None
+                            last_teardrop_sig = sig
+                            typing_acted_sig = None
+                            acted = self._advance_dialogue(
+                                adapter,
+                                is_fg,
+                                prefer_bg_click=bg_use_click_fallback,
+                            )
+                            schedule.cooldowns["dialogue"] = self.TEARDROP_COOLDOWN
+                        elif hit.kind == "typing":
+                            sig = self._bubble_text_sig(frame)
+                            is_closing_same_line = (
+                                last_teardrop_sig is not None
+                                and not self._sig_changed(last_teardrop_sig, sig)
+                            )
+                            already_sped = (
+                                typing_acted_sig is not None
+                                and not self._sig_changed(typing_acted_sig, sig)
+                            )
+                            if not is_closing_same_line and not already_sped:
+                                acted = self._advance_dialogue(
+                                    adapter,
+                                    is_fg,
+                                    prefer_bg_click=bg_use_click_fallback,
+                                )
+                                if acted:
+                                    typing_acted_sig = sig
+                                    last_teardrop_sig = None
+                                    schedule.cooldowns["dialogue"] = self.TYPING_COOLDOWN
+                        if acted:
+                            advances += 1
+                            if advances == 1 or advances % 25 == 0:
+                                self.log(
+                                    f"自动对话已触发 {advances} 次（最近状态：{hit.kind} / {hit.template}）。",
+                                    detail=True,
+                                )
+                    schedule.checked("dialogue", wall_time.monotonic(), acted=acted)
+
+                if "fishing" in due and self._fishing_vision is not None:
+                    fishing_acted = False
+                    if (
+                        not dialogue_active_now
+                        and frame is not None
+                        and adapter.foreground()
+                        and not self.stopped
+                    ):
+                        # Only scan for bite icon when actively fishing (Tab hidden) or if tool_tab unavailable.
+                        in_water = (
+                            not self._fishing_vision.tool_tab_ready
+                            or not self._fishing_vision.is_tool_visible(frame)
+                        )
+                        if in_water:
+                            bite = self._fishing_vision.detect_bite(frame)
+                            if bite is not None:
+                                fishing_acted = True
+                                reels += 1
+                                outcome, red_pauses = self._run_auto_reel(adapter, self._fishing_vision)
+                                self.log(
+                                    f"自动提竿第 {reels} 次完成（状态：{outcome}，红线松手 {red_pauses} 次）。",
+                                    detail=True,
+                                )
+                    schedule.checked("fishing", wall_time.monotonic(), acted=fishing_acted)
+
+                if "pickup" in due:
+                    pickup_acted = False
+                    # Guard: only pick up in foreground, never during or right after a dialogue bubble.
+                    now_p = wall_time.monotonic()
+                    in_dialogue_guard = dialogue_active_now or (now_p - last_dialogue_seen_at) < 0.55
+                    if not in_dialogue_guard and adapter.foreground() and not self.stopped:
+                        # If dialogue_on is disabled, still double-check no dialogue bubble is open.
+                        if not dialogue_on and self._detector.ready and self._detector.detect(frame) is not None:
+                            last_dialogue_seen_at = now_p
+                        else:
+                            p_hit = self._pickup.detect(frame, runtime=self)
+                            if p_hit is not None and adapter.foreground() and not self.stopped:
+                                pickup_acted = self._trigger_pickup(adapter, True)
+                                if pickup_acted:
+                                    pickups += 1
+                                    if pickups == 1 or pickups % 20 == 0:
+                                        self.log(
+                                            f"自动拾取已触发 {pickups} 次（{p_hit.label} / {p_hit.kind}）。",
+                                            detail=True,
+                                        )
+                    schedule.checked("pickup", wall_time.monotonic(), acted=pickup_acted)
             return True
 
         try:

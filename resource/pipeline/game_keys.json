@@ -4,7 +4,7 @@
     "custom_action": "PressConfiguredKeyAction",
     "custom_action_param": {
       "action": "phone",
-      "key": "tab"
+      "key": "esc"
     }
   },
   "MaaPetit_Key_Map": {
@@ -20,7 +20,7 @@
     "custom_action": "PressConfiguredKeyAction",
     "custom_action_param": {
       "action": "backpack",
-      "key": "b"
+      "key": "e"
     }
   },
   "MaaPetit_Key_Menu": {

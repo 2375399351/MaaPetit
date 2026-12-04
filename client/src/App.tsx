@@ -1686,9 +1686,21 @@ function App() {
 
       if (combo === toggleDialogueKey && isTauri()) {
         e.preventDefault();
-        const next = !useExplorationStore.getState().enabled;
-        if (next) useAppStore.getState().setExplorationFeature('AssistDialogue', true);
-        setExplorationEnabled(next);
+        const store = useAppStore.getState();
+        const assistOn = useExplorationStore.getState().enabled;
+        const dialogueOn = assistOn && !!store.explorationSettings.AssistDialogue;
+        const otherOn = assistOn && (!!store.explorationSettings.AssistPickup || !!store.explorationSettings.AssistFishing);
+        const next = !dialogueOn;
+        store.setExplorationFeature('AssistDialogue', next);
+        if (!next && !otherOn) {
+          setExplorationEnabled(false);
+        } else if (next) {
+          if (!assistOn) {
+            store.setExplorationFeature('AssistPickup', false);
+            store.setExplorationFeature('AssistFishing', false);
+          }
+          setExplorationEnabled(true);
+        }
         toast.info(next ? `常驻自动对话已开启（${toggleDialogueKey}）` : `常驻自动对话已暂停（${toggleDialogueKey}）`, {
           id: 'dialogue-hotkey-toggle',
         });
@@ -1759,9 +1771,21 @@ function App() {
       } else if (action === 'toggleDialogue') {
         if (now - lastDialogueToggleTime < DIALOGUE_TOGGLE_THROTTLE_MS) return;
         lastDialogueToggleTime = now;
-        const next = !useExplorationStore.getState().enabled;
-        if (next) useAppStore.getState().setExplorationFeature('AssistDialogue', true);
-        setExplorationEnabled(next);
+        const store = useAppStore.getState();
+        const assistOn = useExplorationStore.getState().enabled;
+        const dialogueOn = assistOn && !!store.explorationSettings.AssistDialogue;
+        const otherOn = assistOn && (!!store.explorationSettings.AssistPickup || !!store.explorationSettings.AssistFishing);
+        const next = !dialogueOn;
+        store.setExplorationFeature('AssistDialogue', next);
+        if (!next && !otherOn) {
+          setExplorationEnabled(false);
+        } else if (next) {
+          if (!assistOn) {
+            store.setExplorationFeature('AssistPickup', false);
+            store.setExplorationFeature('AssistFishing', false);
+          }
+          setExplorationEnabled(true);
+        }
         const label = formatHotkeyLabel(toggleDialogueKey);
         toast.info(next ? `常驻自动对话已开启（${label}）` : `常驻自动对话已暂停（${label}）`, {
           id: 'dialogue-hotkey-toggle',

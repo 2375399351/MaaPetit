@@ -4,8 +4,20 @@ export const explorationFeatures = [
   {
     key: 'AssistDialogue',
     label: '自动对话',
-    description: '检测到对白气泡时自动按 F 加速显现并推进，遇到对话分支自动暂停由你选择。',
+    description: '检测到对白气泡时自动推进对白并按设置处理选项。',
     defaultValue: true,
+  },
+  {
+    key: 'AssistPickup',
+    label: '自动拾取',
+    description: '检测到「[F] 拾取 / 采集 / 收获」提示时自动按交互键拾取，不会误触 NPC 对话。',
+    defaultValue: false,
+  },
+  {
+    key: 'AssistFishing',
+    label: '自动提竿',
+    description: '手动抛竿后监测咬钩图标，自动按住左键收线并防红线断线，收竿后自动松开。',
+    defaultValue: false,
   },
 ] as const;
 
