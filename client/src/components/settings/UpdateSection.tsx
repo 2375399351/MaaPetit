@@ -32,6 +32,7 @@ import { resolveI18nText } from '@/services/contentResolver';
 import { getInterfaceLangKey } from '@/i18n';
 import { loggers } from '@/utils/logger';
 import { ReleaseNotes, DownloadProgressBar } from '../UpdateInfoCard';
+import { SwitchTrack } from '../ui/SwitchTrack';
 
 export function UpdateSection() {
   const { t } = useTranslation();
@@ -44,6 +45,7 @@ export function UpdateSection() {
     setMirrorChyanCdk,
     setMirrorChyanChannel,
     setMirrorChyanCustomMirrors,
+    setMirrorChyanCustomMirrorsOnly,
     proxySettings,
     setProxySettings,
     updateInfo,
@@ -589,9 +591,34 @@ export function UpdateSection() {
                     <span>{mirrorsError}</span>
                   </p>
                 )}
+                <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border bg-bg-tertiary/60 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-text-primary">
+                      关闭测速，仅使用自定义镜像站
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-text-muted leading-relaxed">
+                      开启后跳过并发测速与 GitHub 直连，按上方顺序仅使用你指定的镜像站（仍强制校验官方 SHA-256）。
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="peer sr-only"
+                    checked={!!mirrorChyanSettings.customMirrorsOnly}
+                    onChange={(e) => setMirrorChyanCustomMirrorsOnly(e.target.checked)}
+                  />
+                  <SwitchTrack checked={!!mirrorChyanSettings.customMirrorsOnly} />
+                </label>
+                {mirrorChyanSettings.customMirrorsOnly &&
+                  (mirrorChyanSettings.customMirrors?.length ?? 0) === 0 && (
+                    <p className="mt-1.5 text-xs text-warning flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                      <span>请先在上方填写至少一个镜像站地址，否则仍会走默认线路。</span>
+                    </p>
+                  )}
                 <div className="mt-2.5 text-xs text-text-muted leading-relaxed">
                   <p>
-                    免费线路更新时会自动对填写的镜像站与 GitHub 直连并发测速择优下载；配置保存在用户目录中，软件更新不会被覆盖，且始终强制校验官方 SHA-256。
+                    默认在免费线路更新时对镜像站与 GitHub 直连并发测速择优；所有配置保存在用户目录中，软件更新不会被覆盖。
                   </p>
                 </div>
               </div>

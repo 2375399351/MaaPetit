@@ -498,6 +498,10 @@ function configuredCustomMirrors(explicit?: string[]): string[] | undefined {
   return list && list.length > 0 ? list : undefined;
 }
 
+function configuredCustomMirrorsOnly(): boolean {
+  return !!useAppStore.getState().mirrorChyanSettings?.customMirrorsOnly;
+}
+
 async function getGitHubReleaseByVersion(
   owner: string,
   repo: string,
@@ -514,6 +518,7 @@ async function getGitHubReleaseByVersion(
       githubPat,
       proxyUrl: proxyUrl,
       customMirrors: configuredCustomMirrors(customMirrors),
+      customMirrorsOnly: configuredCustomMirrorsOnly(),
     });
   } catch (error) {
     log.error('获取 GitHub Release 失败:', error);
@@ -849,6 +854,7 @@ export async function downloadUpdate(
       sha256,
       proxyUrl: proxySettings?.url,
       customMirrors: configuredCustomMirrors(),
+      customMirrorsOnly: configuredCustomMirrorsOnly(),
     });
     if (generation !== downloadGeneration) return { success: false };
     currentSessionId = result.session_id;
@@ -909,6 +915,7 @@ async function checkGitHubUpdate(options: CheckAndDownloadOptions, targetVersion
     githubPat,
     proxyUrl,
     customMirrors: configuredCustomMirrors(),
+    customMirrorsOnly: configuredCustomMirrorsOnly(),
   });
   const candidates = releases
     .filter(

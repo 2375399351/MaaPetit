@@ -68,6 +68,7 @@ pub async fn get_github_releases(
     github_pat: Option<String>,
     proxy_url: Option<String>,
     custom_mirrors: Option<Vec<String>>,
+    custom_mirrors_only: Option<bool>,
 ) -> Result<Vec<GitHubRelease>, String> {
     let url = format!(
         "https://api.github.com/repos/{}/{}/releases?per_page=100",
@@ -75,24 +76,35 @@ pub async fn get_github_releases(
     );
 
     let official_repository = format!("{owner}/{repo}") == update_mirrors::CONFIG.repository;
-    let mut sources = vec![url.clone()];
-    if official_repository {
-        sources.extend(update_mirrors::metadata_mirrors(
-            &url,
-            custom_mirrors.as_deref(),
-        ));
-    }
+    let custom_only_sources = if official_repository && custom_mirrors_only.unwrap_or(false) {
+        update_mirrors::custom_metadata_mirrors(&url, custom_mirrors.as_deref())
+    } else {
+        Vec::new()
+    };
+    let sources = if !custom_only_sources.is_empty() {
+        custom_only_sources
+    } else {
+        let mut all = vec![url.clone()];
+        if official_repository {
+            all.extend(update_mirrors::metadata_mirrors(
+                &url,
+                custom_mirrors.as_deref(),
+            ));
+        }
+        all
+    };
     let mut errors = Vec::new();
-    for (index, source) in sources.iter().enumerate() {
+    for source in &sources {
+        let is_github_direct = source == &url;
         // Credentials and the user's network proxy belong only to GitHub itself.
         let result = fetch_releases(
             source,
-            if index == 0 {
+            if is_github_direct {
                 github_pat.as_deref()
             } else {
                 None
             },
-            if index == 0 {
+            if is_github_direct {
                 proxy_url.as_deref()
             } else {
                 None
@@ -190,8 +202,17 @@ pub async fn get_github_release_by_version(
     github_pat: Option<String>,
     proxy_url: Option<String>,
     custom_mirrors: Option<Vec<String>>,
+    custom_mirrors_only: Option<bool>,
 ) -> Result<Option<GitHubRelease>, String> {
-    let releases = get_github_releases(owner, repo, github_pat, proxy_url, custom_mirrors).await?;
+    let releases = get_github_releases(
+        owner,
+        repo,
+        github_pat,
+        proxy_url,
+        custom_mirrors,
+        custom_mirrors_only,
+    )
+    .await?;
     let normalize = |v: &str| {
         v.trim_start_matches(|c| c == 'v' || c == 'V')
             .to_lowercase()
@@ -228,6 +249,7 @@ pub async fn download_file(
     proxy_url: Option<String>,
     expected_sha256: Option<String>,
     custom_mirrors: Option<Vec<String>>,
+    custom_mirrors_only: Option<bool>,
 ) -> Result<DownloadResult, String> {
     let session_id = CURRENT_DOWNLOAD_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
     DOWNLOAD_CANCELLED.store(false, Ordering::SeqCst);
@@ -252,6 +274,7 @@ pub async fn download_file(
             None,
             proxy_url.clone(),
             custom_mirrors.clone(),
+            custom_mirrors_only,
         );
         tokio::select! {
             _ = download_cancelled(session_id) => return Err("下载已取消".into()),
@@ -259,19 +282,31 @@ pub async fn download_file(
         }
         expected = update_mirrors::integrity(&url);
     }
-    let mut sources = vec![url.clone()];
-    // Public/custom mirrors require a published SHA-256; never install unchecked mirror data.
-    if expected.is_some() {
-        sources.extend(update_mirrors::download_mirrors(
-            &url,
-            custom_mirrors.as_deref(),
-        ));
-    }
+    let custom_only_sources = if expected.is_some() && custom_mirrors_only.unwrap_or(false) {
+        update_mirrors::custom_download_mirrors(&url, custom_mirrors.as_deref())
+    } else {
+        Vec::new()
+    };
+    let use_custom_only = !custom_only_sources.is_empty();
+    let sources = if use_custom_only {
+        custom_only_sources
+    } else {
+        let mut all = vec![url.clone()];
+        // Public/custom mirrors require a published SHA-256; never install unchecked mirror data.
+        if expected.is_some() {
+            all.extend(update_mirrors::download_mirrors(
+                &url,
+                custom_mirrors.as_deref(),
+            ));
+        }
+        all
+    };
     let mut candidates: Vec<_> = sources
         .into_iter()
         .map(|url| DownloadSource { url, speed: None })
         .collect();
-    if official_asset.is_some()
+    if !use_custom_only
+        && official_asset.is_some()
         && expected
             .as_ref()
             .is_some_and(|asset| asset.size > 1024 * 1024)

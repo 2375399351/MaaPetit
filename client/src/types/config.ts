@@ -117,6 +117,8 @@ export interface MirrorChyanSettings {
   githubPat?: string; // GitHub Personal Access Token（支持 classic 和 fine-grained）
   /** 用户自定义的 GitHub 镜像前缀列表（持久化在用户配置中，更新软件不会被覆盖） */
   customMirrors?: string[];
+  /** 关闭并发测速与 GitHub 直连，仅按顺序使用用户填写的自定义镜像站 */
+  customMirrorsOnly?: boolean;
 }
 
 // 代理设置

@@ -377,6 +377,7 @@ export interface AppState {
   setMirrorChyanCdk: (cdk: string) => void;
   setMirrorChyanChannel: (channel: UpdateChannel) => void;
   setMirrorChyanCustomMirrors: (mirrors: string[]) => void;
+  setMirrorChyanCustomMirrorsOnly: (only: boolean) => void;
 
   // 代理设置
   proxySettings: ProxySettings | undefined;

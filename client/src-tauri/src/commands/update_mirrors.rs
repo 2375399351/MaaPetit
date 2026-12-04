@@ -59,37 +59,54 @@ pub fn integrity(url: &str) -> Option<AssetIntegrity> {
         .cloned()
 }
 
-fn collect_proxy_bases(custom_mirrors: Option<&[String]>) -> Vec<String> {
-    let mut bases = Vec::new();
-    let push_valid = |raw: &str, out: &mut Vec<String>| {
-        let trimmed = raw.trim().trim_end_matches('/');
-        if trimmed.is_empty() {
-            return;
-        }
-        let Ok(parsed) = reqwest::Url::parse(trimmed) else {
-            return;
-        };
-        if !matches!(parsed.scheme(), "https" | "http")
-            || parsed.host_str().is_none()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-        {
-            return;
-        }
-        if !out.iter().any(|existing| existing == trimmed) {
-            out.push(trimmed.to_string());
-        }
-    };
-
-    for base in &CONFIG.github_proxies {
-        push_valid(base, &mut bases);
+fn push_valid_base(raw: &str, out: &mut Vec<String>) {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return;
     }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return;
+    };
+    if !matches!(parsed.scheme(), "https" | "http")
+        || parsed.host_str().is_none()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return;
+    }
+    if !out.iter().any(|existing| existing == trimmed) {
+        out.push(trimmed.to_string());
+    }
+}
+
+fn collect_custom_bases(custom_mirrors: Option<&[String]>) -> Vec<String> {
+    let mut bases = Vec::new();
     if let Some(custom) = custom_mirrors {
         for base in custom {
-            push_valid(base, &mut bases);
+            push_valid_base(base, &mut bases);
         }
     }
     bases
+}
+
+fn collect_proxy_bases(custom_mirrors: Option<&[String]>) -> Vec<String> {
+    let mut bases = Vec::new();
+    for base in &CONFIG.github_proxies {
+        push_valid_base(base, &mut bases);
+    }
+    if let Some(custom) = custom_mirrors {
+        for base in custom {
+            push_valid_base(base, &mut bases);
+        }
+    }
+    bases
+}
+
+pub fn custom_metadata_mirrors(api_url: &str, custom_mirrors: Option<&[String]>) -> Vec<String> {
+    collect_custom_bases(custom_mirrors)
+        .into_iter()
+        .map(|base| format!("{base}/{api_url}"))
+        .collect()
 }
 
 pub fn metadata_mirrors(api_url: &str, custom_mirrors: Option<&[String]>) -> Vec<String> {
@@ -129,6 +146,16 @@ pub fn release_asset(url: &str) -> Option<(String, String)> {
         return None;
     }
     Some((tag.into(), filename.into()))
+}
+
+pub fn custom_download_mirrors(url: &str, custom_mirrors: Option<&[String]>) -> Vec<String> {
+    if release_asset(url).is_none() {
+        return Vec::new();
+    }
+    collect_custom_bases(custom_mirrors)
+        .into_iter()
+        .map(|base| format!("{base}/{url}"))
+        .collect()
 }
 
 pub fn download_mirrors(url: &str, custom_mirrors: Option<&[String]>) -> Vec<String> {
