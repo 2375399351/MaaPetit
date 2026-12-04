@@ -24,6 +24,15 @@
       "value": false
     }
   },
+  "MaaPetit_Assist_PickupFilter": {
+    "action": "Custom",
+    "custom_action": "maapetit.feature_settings",
+    "custom_action_param": {
+      "skip_snowball": true,
+      "blacklist": "",
+      "whitelist": ""
+    }
+  },
   "MaaPetit_Assist_Fishing": {
     "action": "Custom",
     "custom_action": "maapetit.feature_settings",

@@ -1,5 +1,91 @@
 {
+  "global_option": [
+    "AssistPickupSkipSnowball",
+    "AssistPickupBlacklist",
+    "AssistPickupWhitelist"
+  ],
+  "setting": [
+    {
+      "name": "pickup_assist",
+      "label": "自动拾取过滤",
+      "description": "配置常驻自动拾取的默认雪球屏蔽、排除关键词与补充触发词。",
+      "option": [
+        "AssistPickupSkipSnowball",
+        "AssistPickupBlacklist",
+        "AssistPickupWhitelist"
+      ],
+      "default_expand": false
+    }
+  ],
   "option": {
+    "AssistPickupSkipSnowball": {
+      "type": "switch",
+      "label": "自动拾取屏蔽雪球",
+      "description": "雪地跑图时自动忽略「拾取雪球」提示，防止背包被路边雪球塞满或打断移动。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "MaaPetit_Assist_PickupFilter": {
+              "custom_action_param": {
+                "skip_snowball": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_Assist_PickupFilter": {
+              "custom_action_param": {
+                "skip_snowball": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AssistPickupBlacklist": {
+      "type": "input",
+      "label": "自动拾取排除关键词（黑名单）",
+      "description": "可选；交互提示包含任一关键词时不触发拾取（支持逗号、顿号或空格分隔，优先级高于白名单）。",
+      "inputs": [
+        {
+          "name": "keywords",
+          "label": "排除词",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_Assist_PickupFilter": {
+          "custom_action_param": {
+            "blacklist": "{keywords}"
+          }
+        }
+      }
+    },
+    "AssistPickupWhitelist": {
+      "type": "input",
+      "label": "自动拾取补充触发词（白名单）",
+      "description": "可选；除内置安全词（拾取/采集/收获/摘取/拔草等）外，额外允许触发自动交互的提示词（逗号、顿号或空格分隔）。",
+      "inputs": [
+        {
+          "name": "keywords",
+          "label": "触发词",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_Assist_PickupFilter": {
+          "custom_action_param": {
+            "whitelist": "{keywords}"
+          }
+        }
+      }
+    },
     "AssistDialogue": {
       "type": "switch",
       "label": "自动对话",
