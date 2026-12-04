@@ -421,10 +421,10 @@ class CoastalFishingAction(CustomAction):
         """Back away from pier/obstacle and rotate ~180 deg until the opposite coastline aligns."""
         adapter.release()
         back_b = adapter.bindings.get("backward")
-        # Back cleanly away from piers / boulders before spinning around.
+        # Back cleanly away from pier L-corners / boulders before spinning around.
         adapter._down(back_b)
         try:
-            adapter.wait(0.55, restore=False)
+            adapter.wait(0.85, restore=False)
         finally:
             adapter._up(back_b)
 
@@ -432,7 +432,7 @@ class CoastalFishingAction(CustomAction):
         # Turn away from the old water side (right when old ocean was on left, left when on right).
         turn_sign = 1 if old_ocean_side == "left" else -1
 
-        for step in range(1, 15):
+        for step in range(1, 17):
             if runtime.stopped:
                 return new_side
             relative_camera(runtime.controller, turn_sign * 210, 0)
@@ -725,21 +725,26 @@ class CoastalFishingAction(CustomAction):
                     stall_ticks = 0
 
                 # 8. Static-shore motion stall detection -> sidestep minor rocks or 180-deg turnaround.
-                if now - prev_motion_at >= 0.32:
-                    motion = coastal_scene_motion(prev_motion_frame, frame, ocean_mask=ocean)
+                if now - prev_motion_at >= 0.40:
+                    motion = coastal_scene_motion(
+                        prev_motion_frame,
+                        frame,
+                        ocean_side=ocean_side,
+                        ocean_mask=ocean,
+                    )
                     prev_motion_frame = frame
                     prev_motion_at = now
-                    if motion < 2.2 or (not coast.has_ahead_coast and motion < 3.4):
+                    if motion < 2.6 or (not coast.has_ahead_coast and motion < 3.6):
                         stall_ticks += 1
                     else:
                         stall_ticks = 0
 
-                    if stall_ticks == 3:
+                    if stall_ticks == 2:
                         # Minor obstacle / pebble: short inland sidestep + hop while continuing forward.
                         inland_b = right_b if ocean_side == "left" else left_b
                         adapter._down(inland_b)
                         try:
-                            adapter.wait(0.40, restore=False)
+                            adapter.wait(0.35, restore=False)
                         finally:
                             adapter._up(inland_b)
                         adapter._down(jump_b)
@@ -748,7 +753,7 @@ class CoastalFishingAction(CustomAction):
                         finally:
                             adapter._up(jump_b)
                         prev_motion_frame = None
-                    elif stall_ticks >= 6:
+                    elif stall_ticks >= 4:
                         walking = False
                         ocean_side = self._turn_around(
                             runtime, adapter, ocean_side, desired_offset_px=desired_offset_px

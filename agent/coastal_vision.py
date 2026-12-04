@@ -382,20 +382,55 @@ def coastal_scene_motion(
     prev: np.ndarray | None,
     curr: np.ndarray,
     *,
+    ocean_side: str | None = None,
     ocean_mask: np.ndarray | None = None,
 ) -> float:
-    """Measure static-shore scrolling speed in top-down view (ignoring deep-ocean shimmer)."""
+    """Measure static-shore scrolling speed in top-down view (immune to surf caustics).
+
+    Restricts sampling to the inland/shore half opposite `ocean_side` and filters to dry/solid
+    scenery (`S <= 95`: sand, wooden piers, boulders, grass, coral tips) so shimmering shallow
+    water and breaking surf waves beside a pier corner never mask a genuine movement stall.
+    Falls back to Hann-windowed phase correlation on pure underwater shoals.
+    """
     if prev is None or prev.shape != curr.shape:
         return 99.0
-    ocean = segment_open_ocean(curr) if ocean_mask is None else ocean_mask
-    p_roi = prev[130:590, 180:1100]
-    c_roi = curr[130:590, 180:1100]
-    o_roi = ocean[130:590, 180:1100]
-    # Exclude center character sprite box so idle breathing/sway doesn't mask a real stall.
-    non_ocean = o_roi == 0
-    non_ocean[200:380, 380:540] = False
+
+    if ocean_side == "left":
+        p_roi = prev[130:580, 700:1180]
+        c_roi = curr[130:580, 700:1180]
+    elif ocean_side == "right":
+        p_roi = prev[130:580, 100:580]
+        c_roi = curr[130:580, 100:580]
+    else:
+        p_roi = prev[130:580, 180:1100]
+        c_roi = curr[130:580, 180:1100]
+
+    hsv = cv2.cvtColor(c_roi, cv2.COLOR_BGR2HSV)
+    solid = (hsv[:, :, 1] <= 95) & (hsv[:, :, 2] >= 35) & (hsv[:, :, 2] <= 215)
+    if ocean_side is None:
+        solid[200:380, 380:540] = False
+
     diff = cv2.absdiff(p_roi, c_roi).mean(axis=2)
-    if int(np.count_nonzero(non_ocean)) >= 4000:
+    if int(np.count_nonzero(solid)) >= 3000:
+        return float(np.mean(diff[solid]))
+
+    # Pure underwater coral flat fallback: coherent translation via phase correlation.
+    pg = cv2.cvtColor(p_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    cg = cv2.cvtColor(c_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    hann = cv2.createHanningWindow((pg.shape[1], pg.shape[0]), cv2.CV_32F)
+    (sx, sy), resp = cv2.phaseCorrelate(pg, cg, hann)
+    shift_mag = float(math.hypot(sx, sy))
+    if resp >= 0.22 and shift_mag <= 2.5:
+        return 0.0
+    ocean = segment_open_ocean(curr) if ocean_mask is None else ocean_mask
+    if ocean_side == "left":
+        o_roi = ocean[130:580, 700:1180]
+    elif ocean_side == "right":
+        o_roi = ocean[130:580, 100:580]
+    else:
+        o_roi = ocean[130:580, 180:1100]
+    non_ocean = o_roi == 0
+    if int(np.count_nonzero(non_ocean)) >= 3000:
         return float(np.mean(diff[non_ocean]))
     return float(np.mean(diff))
 
