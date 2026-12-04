@@ -101,12 +101,19 @@ class ForegroundSession:
             raise TaskStopped(message) from error
         self.frame_validated = True
 
-    def _returns_to_game(self):
+    def _focus_lost_mode(self):
         try:
-            return node_action_params(self.context, "MaaPetit_FocusLost").get("mode") == "return"
+            mode = str(node_action_params(self.context, "MaaPetit_FocusLost").get("mode") or "background").strip().lower()
+            return mode if mode in {"pause", "return", "background"} else "background"
         except Exception:
             traceback.print_exc()
-            return False
+            return "background"
+
+    def _returns_to_game(self):
+        return self._focus_lost_mode() == "return"
+
+    def background_mode(self):
+        return self._focus_lost_mode() == "background"
 
     def window_closed(self):
         """Stop the queue: every task after a closed game could only fail too.

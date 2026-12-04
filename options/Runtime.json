@@ -16,8 +16,8 @@
     "FocusLostBehavior": {
       "type": "select",
       "label": "游戏离开前台时",
-      "description": "任务运行中切出游戏时的处理方式。自动暂停：等你切回后继续。回到游戏：每隔几秒把游戏切回前台继续运行，想操作其他窗口时请先停止任务。辅助功能不受影响。",
-      "default_case": "Pause",
+      "description": "任务运行中切出游戏时的处理方式。自动暂停：等你切回后继续。回到游戏：每隔几秒把游戏切回前台继续运行。后台运行：不抢焦点不切回，点击或拖曳界面时会先避让当前鼠标操作再瞬时借用，通过原生低级鼠标钩子屏蔽手部干扰并暂存借用期间的鼠标位移，归还光标时自动叠加还原（需使用 FramePool 后台截图且不能最小化游戏；定点钓鱼等需持续物理按住鼠标的任务阶段仍会在前台执行）。辅助功能不受影响。",
+      "default_case": "Background",
       "cases": [
         {
           "name": "Pause",
@@ -37,6 +37,17 @@
             "MaaPetit_FocusLost": {
               "custom_action_param": {
                 "mode": "return"
+              }
+            }
+          }
+        },
+        {
+          "name": "Background",
+          "label": "后台运行（瞬时借位点击 + 移动暂存补偿）",
+          "pipeline_override": {
+            "MaaPetit_FocusLost": {
+              "custom_action_param": {
+                "mode": "background"
               }
             }
           }

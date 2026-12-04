@@ -90,8 +90,9 @@ def _clamp_point(x: int, y: int) -> tuple[int, int]:
 class Runtime:
     def __init__(self, context, *, allow_background: bool = False):
         self.context = context
-        self.allow_background = bool(allow_background)
         session = active_session()
+        bg_setting = bool(session.background_mode()) if session is not None else False
+        self.allow_background = bool(allow_background and bg_setting)
         if session is not None and self.allow_background:
             session._allow_background = True
         self.controller = session.controller if session else context.tasker.controller

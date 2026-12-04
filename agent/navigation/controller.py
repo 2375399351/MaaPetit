@@ -278,7 +278,7 @@ class ForegroundInput:
         return left <= screen_x < right and top <= screen_y < bottom
 
     @contextmanager
-    def _borrowed_cursor(self, screen_x: int, screen_y: int, *, enabled: bool = True):
+    def _borrowed_cursor(self, screen_x: int, screen_y: int, *, enabled: bool = True, lease_ms: int = 450):
         from mouse_guard import guarded_borrowed_cursor
 
         clip_rect = (
@@ -296,6 +296,7 @@ class ForegroundInput:
             per_monitor_dpi=self._per_monitor_dpi,
             stopped=self.stopped,
             ready=self.capturable,
+            lease_ms=lease_ms,
             clip_rect=clip_rect,
         ) as lease:
             yield lease
@@ -384,23 +385,23 @@ class ForegroundInput:
             return lparam, sx, sy, cx, cy
 
     def click_window_key(self, key, pause=None, seconds=.05):
-        """Post a window-scoped key pulse (WM_ACTIVATE + WM_KEYDOWN + WM_CHAR + WM_KEYUP)."""
+        """Post an atomic window-scoped key pulse (back-to-back PostMessageW, zero gap)."""
         if type(key) is not int or not 0 < key < 256 or not .01 <= seconds <= 1:
             raise NavigationError("后台按键参数无效。")
         if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
             return False
-        if not self._wake_background_window(pause):
-            return False
-        if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
-            return False
+        # Queue WM_ACTIVATE + WM_SETFOCUS + WM_KEYDOWN back-to-back in the same Win32
+        # message-pump burst (matching verified commit 88c7537) so Unity consumes focus
+        # and keydown before the next frame boundary can clear focus.
+        if not self.foreground():
+            self.user32.PostMessageW(self.hwnd, _WM_ACTIVATE, _WA_ACTIVE, 0)
+            self.user32.PostMessageW(self.hwnd, _WM_SETFOCUS, 0, 0)
         scan = self.user32.MapVirtualKeyW(key, 4)  # MAPVK_VK_TO_VSC_EX
         extended = (scan >> 8) in (0xE0, 0xE1)
         flags = 1 | ((scan & 0xFF) << 16) | (int(extended) << 24)
         down, up = (0x0104, 0x0105) if key in (18, 164, 165) else (0x0100, 0x0101)
         if not self.user32.PostMessageW(self.hwnd, down, key, flags):
             raise NavigationError(f"无法向游戏窗口发送后台按键（错误 {ctypes.get_last_error()}）。")
-        if down == 0x0100 and (key == 0x20 or 0x30 <= key <= 0x5A):
-            self.user32.PostMessageW(self.hwnd, _WM_CHAR, key, flags)
         try:
             if pause is not None:
                 return bool(pause(seconds))
@@ -431,7 +432,7 @@ class ForegroundInput:
         lparam, screen_x, screen_y, _, _ = coords
         if not self._wake_background_window(pause):
             return False
-        with self._borrowed_cursor(screen_x, screen_y, enabled=with_cursor_pos) as cursor_ok:
+        with self._borrowed_cursor(screen_x, screen_y, enabled=with_cursor_pos, lease_ms=450) as cursor_ok:
             if not cursor_ok:
                 return False
             if with_cursor_pos:
@@ -440,6 +441,8 @@ class ForegroundInput:
                 return False
             # Let unfocused Unity EventSystem / InputSystem update hover coordinates before DOWN.
             wall_time.sleep(0.06 if with_cursor_pos else 0.01)
+            if with_cursor_pos and hasattr(cursor_ok, "renew"):
+                cursor_ok.renew(350)
             if not self._send_window_message(_WM_LBUTTONDOWN, _MK_LBUTTON, lparam, "后台鼠标点击"):
                 return False
             try:
@@ -480,8 +483,8 @@ class ForegroundInput:
         steps = max(8, min(30, round(duration_s / 0.02)))
         last_lp = lp0
         pressed = False
-        with self._borrowed_cursor(sx0, sy0, enabled=True) as cursor_ok:
-            if not cursor_ok:
+        with self._borrowed_cursor(sx0, sy0, enabled=True, lease_ms=450) as cursor_lease:
+            if not cursor_lease:
                 return False
             wall_time.sleep(0.002)
             if not self._send_window_message(_WM_MOUSEMOVE, 0, lp0, "后台拖动起点", allow_post_fallback=True):
@@ -503,6 +506,7 @@ class ForegroundInput:
                     if not self._screen_point_clickable(sx, sy, margin_px=2, check_work_area=True):
                         return False
                     last_lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+                    cursor_lease.renew(350)
                     with self._per_monitor_dpi():
                         self.user32.SetCursorPos(sx, sy)
                     if not self._send_window_message(_WM_MOUSEMOVE, _MK_LBUTTON, last_lp, "后台拖动轨迹", allow_post_fallback=True):

@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod mouse_guard;
 mod mxu_actions;
 pub mod screenshot_service;
 mod tray;
@@ -348,6 +349,7 @@ pub fn run() {
         .run(|_app_handle, event| {
             // 退出前收尾遥测（结束 Session 与悬挂 Transaction 并 flush）
             if matches!(event, tauri::RunEvent::Exit) {
+                mouse_guard::shutdown_server();
                 commands::telemetry::on_app_exit();
             }
         });
