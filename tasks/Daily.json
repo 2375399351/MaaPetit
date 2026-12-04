@@ -487,78 +487,18 @@
           }
         }
       ]
-    },
-    "Fishing_MaxCasts": {
-      "type": "select",
-      "label": "单轮抛竿次数",
-      "description": "定点自动钓鱼单次运行的最大抛竿次数（背包满或工具损坏会自动提前停手）。",
-      "default_case": "20",
-      "cases": [
-        {
-          "name": "10",
-          "label": "10 竿",
-          "pipeline_override": {
-            "MaaPetit_Fishing": {
-              "custom_action_param": {
-                "max_casts": 10
-              }
-            }
-          }
-        },
-        {
-          "name": "20",
-          "label": "20 竿",
-          "pipeline_override": {
-            "MaaPetit_Fishing": {
-              "custom_action_param": {
-                "max_casts": 20
-              }
-            }
-          }
-        },
-        {
-          "name": "50",
-          "label": "50 竿",
-          "pipeline_override": {
-            "MaaPetit_Fishing": {
-              "custom_action_param": {
-                "max_casts": 50
-              }
-            }
-          }
-        }
-      ]
-    },
-    "Inspect_Tag": {
-      "type": "input",
-      "label": "校准截图标签",
-      "description": "导出到 debug/calibration/ 时的文件名前缀，便于区分主界面、手机、菜市等页面。",
-      "inputs": [
-        {
-          "name": "tag",
-          "label": "页面标签",
-          "default": "screen"
-        }
-      ],
-      "pipeline_override": {
-        "MaaPetit_InspectUI": {
-          "custom_action_param": {
-            "save_snapshot": true,
-            "tag": "{tag}"
-          }
-        }
-      }
     }
   },
   "task": [
     {
       "name": "daily_routine",
-      "label": "日常一条龙",
-      "description": "执行《星布谷地》T0+T1+可选 T2 日常一条龙：月卡/活动签到/免费转盘券/星锚、守耕稻草人浇水、星订单、格连菜市、星空街市交游、足迹智能路由、小街角、飞件箱与络米足迹领奖。",
+      "label": "日常一条龙（开发中占位）",
+      "description": "《星布谷地》日常一条龙占位框架，仅在开发者模式下可见，待实机 UI 校准完成后正式开放。",
       "group": [
         "daily"
       ],
-      "default_check": true,
+      "developer_only": true,
+      "default_check": false,
       "entry": "MaaPetit_DailyRoutine",
       "controller": [
         "petit_windows"
@@ -604,11 +544,12 @@
     },
     {
       "name": "crop_market_check",
-      "label": "格连菜市查价与出货",
-      "description": "适合每日 12:00 / 20:00 菜价刷新后单独运行，检测 14 种菜市作物涨跌幅并按阈值出货。",
+      "label": "格连菜市查价与出货（开发中占位）",
+      "description": "格连菜市查价占位任务，仅在开发者模式下可见。",
       "group": [
         "daily"
       ],
+      "developer_only": true,
       "default_check": false,
       "entry": "MaaPetit_CropMarket",
       "controller": [
@@ -622,11 +563,12 @@
     },
     {
       "name": "galactic_bazaar_daily",
-      "label": "星空街市每日交游",
-      "description": "单独前往星空街市，完成落地签到、免费转转盘与每日交游街乐果冻领奖。",
+      "label": "星空街市每日交游（开发中占位）",
+      "description": "星空街市交游占位任务，仅在开发者模式下可见。",
       "group": [
         "daily"
       ],
+      "developer_only": true,
       "default_check": false,
       "entry": "MaaPetit_GalacticBazaar",
       "controller": [
@@ -635,38 +577,6 @@
       "option": [
         "GameKey_Map",
         "GameKey_Phone"
-      ]
-    },
-    {
-      "name": "fishing_spot",
-      "label": "定点自动钓鱼",
-      "description": "面向水面站定并手持鱼竿后启动，自动抛竿、检测水面咬钩波动或提示、提竿收线并清理渔获弹窗。",
-      "group": [
-        "periodic"
-      ],
-      "default_check": false,
-      "entry": "MaaPetit_Fishing",
-      "controller": [
-        "petit_windows"
-      ],
-      "option": [
-        "Fishing_MaxCasts"
-      ]
-    },
-    {
-      "name": "inspect_daily_ui",
-      "label": "一键采图与 OCR 校准导出",
-      "description": "保存当前 1280×720（自动遮挡 UID）截图及全屏每条 OCR 文本坐标 JSON 到 debug/calibration/，便于开服快速校准 ROI 与模板。",
-      "group": [
-        "developer"
-      ],
-      "default_check": false,
-      "entry": "MaaPetit_InspectUI",
-      "controller": [
-        "petit_windows"
-      ],
-      "option": [
-        "Inspect_Tag"
       ]
     }
   ]

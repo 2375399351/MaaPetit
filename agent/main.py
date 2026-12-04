@@ -20,6 +20,7 @@ if maafw_dir.is_dir():
 from maa.agent.agent_server import AgentServer
 from maa.toolkit import Toolkit
 
+import agent.action.close_game
 import agent.action.daily_config
 import agent.action.daily_tasks
 import agent.action.exploration

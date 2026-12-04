@@ -1,18 +1,18 @@
 {
   "preset": [
     {
-      "name": "Daily",
-      "label": "日常一条龙",
-      "description": "默认启用启动游戏与日常一条龙任务。",
-      "icon": "Sparkles",
+      "name": "Fishing",
+      "label": "定点自动钓鱼",
+      "description": "面向水面手持鱼竿即可开始自动钓鱼。",
+      "icon": "Fish",
       "task": [
         {
-          "name": "start_game",
+          "name": "fishing_spot",
           "enabled": true
         },
         {
-          "name": "daily_routine",
-          "enabled": true
+          "name": "close_game",
+          "enabled": false
         }
       ]
     }

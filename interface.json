@@ -59,21 +59,21 @@
   },
   "group": [
     {
-      "name": "daily",
-      "label": "日常",
-      "description": "日常一条龙与周期任务",
-      "icon": "Calendar"
+      "name": "periodic",
+      "label": "钓鱼与辅助",
+      "description": "定点自动钓鱼等实机辅助任务",
+      "icon": "Compass"
     },
     {
-      "name": "periodic",
-      "label": "周期",
-      "description": "周期性收集与探索任务",
-      "icon": "Compass"
+      "name": "daily",
+      "label": "日常（开发中）",
+      "description": "日常一条龙与周期占位任务（开启开发者模式可见）",
+      "icon": "Calendar"
     },
     {
       "name": "developer",
       "label": "开发与调试",
-      "description": "连接检测与调试任务",
+      "description": "界面采样与校准工具",
       "icon": "Wrench"
     }
   ],
@@ -81,6 +81,8 @@
     "options/GameKeys.json",
     "options/Runtime.json",
     "tasks/StartGame.json",
+    "tasks/Fishing.json",
+    "tasks/CloseGame.json",
     "tasks/Daily.json",
     "tasks/Exploration.json",
     "tasks/Presets.json"

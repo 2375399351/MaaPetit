@@ -142,10 +142,21 @@
     "custom_action": "maapetit.fishing",
     "custom_action_param": {
       "max_casts": 20,
-      "bite_timeout": 22.0,
-      "diff_threshold": 24.0
+      "cast_hold": 0.35,
+      "bite_timeout": 18.0,
+      "reel_timeout": 45.0
     },
     "timeout": 1800000
+  },
+  "MaaPetit_CloseGame": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.close_game",
+    "custom_action_param": {
+      "force_kill": true,
+      "graceful_wait": 6.0
+    },
+    "timeout": 30000
   },
   "MaaPetit_InspectUI": {
     "recognition": "DirectHit",

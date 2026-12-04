@@ -1,0 +1,54 @@
+{
+  "option": {
+    "CloseGame_Mode": {
+      "type": "select",
+      "label": "关闭方式",
+      "description": "优先向《星布谷地》发送正常关闭消息，超时后可自动结束游戏进程。",
+      "default_case": "graceful_then_force",
+      "cases": [
+        {
+          "name": "graceful_then_force",
+          "label": "正常关闭，超时强退（推荐）",
+          "pipeline_override": {
+            "MaaPetit_CloseGame": {
+              "custom_action_param": {
+                "force_kill": true,
+                "graceful_wait": 6.0
+              }
+            }
+          }
+        },
+        {
+          "name": "graceful_only",
+          "label": "仅正常关闭",
+          "pipeline_override": {
+            "MaaPetit_CloseGame": {
+              "custom_action_param": {
+                "force_kill": false,
+                "graceful_wait": 8.0
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "task": [
+    {
+      "name": "close_game",
+      "label": "关闭游戏",
+      "description": "任务完成后自动关闭已连接的《星布谷地》游戏客户端（建议放在任务列表末尾）。",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_CloseGame",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "CloseGame_Mode"
+      ]
+    }
+  ]
+}
