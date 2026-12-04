@@ -76,7 +76,9 @@ SETTINGS_ACCOUNT_FALLBACK = (751, 44)
 REDEEM_GO_ROI = (960, 180, 240, 90)
 REDEEM_GO_FALLBACK = (1084, 220)
 REDEEM_MODAL_TITLE_ROI = (480, 185, 320, 60)
+REDEEM_INLINE_ERR_ROI = (450, 248, 380, 62)
 REDEEM_INPUT_PT = (580, 322)
+REDEEM_CLEAR_PT = (737, 319)
 REDEEM_PASTE_PT = (793, 322)
 REDEEM_SUBMIT_ROI = (520, 410, 240, 85)
 REDEEM_SUBMIT_FALLBACK = (639, 449)
@@ -722,7 +724,30 @@ def _mark_redeem_code_done(code: str) -> None:
     save_account_state(state)
 
 
-REDEEM_TERMINAL_KEYWORDS = ("成功", "已使用", "已兑换", "已领取", "重复", "过期", "失效", "无效", "不存在", "上限")
+REDEEM_TERMINAL_KEYWORDS = ("成功", "已被使用", "已使用", "已兑换", "已领取", "重复", "过期", "失效", "无效", "不存在", "上限", "错误")
+
+
+def _has_redeem_inline_error(frame: np.ndarray) -> bool:
+    rx, ry, rw, rh = REDEEM_INLINE_ERR_ROI
+    hsv = cv2.cvtColor(frame[ry : ry + rh, rx : rx + rw], cv2.COLOR_BGR2HSV)
+    m1 = cv2.inRange(hsv, np.array([0, 100, 140], dtype=np.uint8), np.array([15, 255, 255], dtype=np.uint8))
+    m2 = cv2.inRange(hsv, np.array([165, 100, 140], dtype=np.uint8), np.array([179, 255, 255], dtype=np.uint8))
+    return int(cv2.countNonZero(cv2.bitwise_or(m1, m2))) >= 300
+
+
+def _wait_redeem_submit_ready(runtime: Runtime, timeout: float = 7.5) -> bool:
+    """Wait until the 5-second cooldown `兑换(Ns)` finishes and the button reads plain `兑换`."""
+    deadline = task_time.monotonic() + max(0.5, float(timeout))
+    while not runtime.stopped:
+        frame = runtime.capture()
+        hits = runtime.ocr(roi=REDEEM_SUBMIT_ROI, frame=frame)
+        text = "".join(h.text.strip() for h in hits)
+        if "兑换" in text and not any(ch in text for ch in ("(", "（", "s", "S", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9")):
+            return True
+        if task_time.monotonic() >= deadline:
+            return False
+        runtime.sleep(0.4)
+    return False
 
 
 @agent_action("maapetit.redeem_codes")
@@ -762,9 +787,10 @@ class RedeemCodesAction(CustomAction):
         skip_note = f"（已跳过 {skipped_builtin} 个已兑换内置码）" if skipped_builtin else ""
         runtime.log(f"开始执行【兑换码兑换】（待提交 {len(codes)} 个{skip_note}）……")
 
-        # 1. Navigate to 设置 -> 账号
+        # 1. Navigate to 设置 -> 账号 (skip if redeem modal or account page is already open).
         frame = runtime.capture()
-        in_account = runtime.find_text("前往兑换", roi=REDEEM_GO_ROI, frame=frame) is not None
+        in_modal = runtime.find_text(("请输入兑换码", "输入兑换码"), roi=REDEEM_MODAL_TITLE_ROI, frame=frame) is not None
+        in_account = in_modal or runtime.find_text("前往兑换", roi=REDEEM_GO_ROI, frame=frame) is not None
         if not in_account:
             in_settings = runtime.find_text("设置", roi=SETTINGS_HEADER_ROI, frame=frame) is not None
             if not in_settings:
@@ -791,46 +817,77 @@ class RedeemCodesAction(CustomAction):
 
         # 2. Redeem each code sequentially using the built-in paste button (IME-safe!).
         succeeded = 0
+        modal_open = in_modal
         for idx, code in enumerate(codes, 1):
             if runtime.stopped:
                 return False
 
-            if runtime.click_text("前往兑换", roi=REDEEM_GO_ROI, post_delay=0.65) is None:
-                runtime.click(REDEEM_GO_FALLBACK[0], REDEEM_GO_FALLBACK[1], post_delay=0.65)
-
-            if runtime.wait_for_text(("请输入兑换码", "输入兑换码"), roi=(420, 180, 440, 180), timeout=3.5) is None:
-                runtime.log(f"第 {idx} 个兑换码（{code}）未弹出输入框，跳过。")
-                continue
+            if not modal_open:
+                frame = runtime.capture()
+                if runtime.find_text(("请输入兑换码", "输入兑换码"), roi=REDEEM_MODAL_TITLE_ROI, frame=frame) is not None:
+                    modal_open = True
+                else:
+                    if runtime.click_text("前往兑换", roi=REDEEM_GO_ROI, post_delay=0.65) is None:
+                        runtime.click(REDEEM_GO_FALLBACK[0], REDEEM_GO_FALLBACK[1], post_delay=0.65)
+                    if runtime.wait_for_text(("请输入兑换码", "输入兑换码"), roi=REDEEM_MODAL_TITLE_ROI, timeout=3.5) is None:
+                        runtime.log(f"第 {idx} 个兑换码（{code}）未弹出输入框，跳过。")
+                        continue
+                    modal_open = True
+            else:
+                # Modal stayed open after an inline error: click input-box × clear button first.
+                runtime.click(REDEEM_CLEAR_PT[0], REDEEM_CLEAR_PT[1], post_delay=0.25)
 
             pasted = _set_clipboard_text(code)
             if pasted:
-                runtime.click(REDEEM_PASTE_PT[0], REDEEM_PASTE_PT[1], post_delay=0.45)
+                runtime.click(REDEEM_PASTE_PT[0], REDEEM_PASTE_PT[1], post_delay=0.4)
             else:
                 runtime.click(REDEEM_INPUT_PT[0], REDEEM_INPUT_PT[1], post_delay=0.25)
                 runtime.controller.post_input_text(code).wait()
                 runtime.sleep(0.35)
 
-            # Click 兑换
-            if runtime.click_text("兑换", roi=REDEEM_SUBMIT_ROI, post_delay=0.9, exact=True) is None:
-                runtime.click(REDEEM_SUBMIT_FALLBACK[0], REDEEM_SUBMIT_FALLBACK[1], post_delay=0.9)
+            # Wait out the 5-second server cooldown `兑换(Ns)` if active before submitting.
+            _wait_redeem_submit_ready(runtime, timeout=7.5)
 
-            # Wait for 兑换提示 result dialog and read message
-            result_hit = runtime.wait_for_text(("兑换提示", "确认"), roi=(420, 180, 440, 340), timeout=4.5)
-            msg_text = ""
-            if result_hit is not None:
+            # Click 兑换
+            if runtime.click_text("兑换", roi=REDEEM_SUBMIT_ROI, post_delay=0.6, exact=True) is None:
+                runtime.click(REDEEM_SUBMIT_FALLBACK[0], REDEEM_SUBMIT_FALLBACK[1], post_delay=0.6)
+
+            # Poll for either the 兑换提示 confirmation dialog (success) OR the inline red toast (already used / invalid).
+            outcome_deadline = task_time.monotonic() + 4.5
+            resolved = False
+            while not runtime.stopped and task_time.monotonic() < outcome_deadline:
                 res_frame = runtime.capture()
-                body_hits = runtime.ocr(roi=REDEEM_RESULT_TEXT_ROI, frame=res_frame)
-                msg_text = " ".join(h.text.strip() for h in body_hits if h.text.strip())
-                if "成功" in msg_text:
-                    succeeded += 1
-                if any(kw in msg_text for kw in REDEEM_TERMINAL_KEYWORDS):
-                    _mark_redeem_code_done(code)
-                runtime.log(f"兑换码 {code}：{msg_text or '已提交'}", detail=True)
-                if runtime.click_text("确认", roi=REDEEM_CONFIRM_ROI, post_delay=0.65, exact=True) is None:
-                    runtime.click(REDEEM_CONFIRM_FALLBACK[0], REDEEM_CONFIRM_FALLBACK[1], post_delay=0.65)
-            else:
-                runtime.log(f"兑换码 {code} 未检测到结果弹窗，关闭输入框继续。", detail=True)
-                runtime.click(REDEEM_MODAL_CLOSE_PT[0], REDEEM_MODAL_CLOSE_PT[1], post_delay=0.5)
+                if runtime.find_text(("兑换提示", "确认"), roi=(420, 180, 440, 340), frame=res_frame) is not None:
+                    body_hits = runtime.ocr(roi=REDEEM_RESULT_TEXT_ROI, frame=res_frame)
+                    msg_text = " ".join(h.text.strip() for h in body_hits if h.text.strip())
+                    if "成功" in msg_text:
+                        succeeded += 1
+                    if any(kw in msg_text for kw in REDEEM_TERMINAL_KEYWORDS):
+                        _mark_redeem_code_done(code)
+                    runtime.log(f"兑换码 {code}：{msg_text or '已提交'}", detail=True)
+                    if runtime.click_text("确认", roi=REDEEM_CONFIRM_ROI, post_delay=0.65, exact=True) is None:
+                        runtime.click(REDEEM_CONFIRM_FALLBACK[0], REDEEM_CONFIRM_FALLBACK[1], post_delay=0.65)
+                    modal_open = False
+                    resolved = True
+                    break
+
+                if _has_redeem_inline_error(res_frame):
+                    err_hits = runtime.ocr(roi=REDEEM_INLINE_ERR_ROI, frame=res_frame)
+                    msg_text = " ".join(h.text.strip() for h in err_hits if h.text.strip())
+                    if any(kw in msg_text for kw in REDEEM_TERMINAL_KEYWORDS):
+                        _mark_redeem_code_done(code)
+                    runtime.log(f"兑换码 {code}：{msg_text or '内联提示失败'}", detail=True)
+                    resolved = True
+                    break
+
+                runtime.sleep(0.35)
+
+            if not resolved:
+                runtime.log(f"兑换码 {code} 未检测到结果提示，继续下一个。", detail=True)
+
+        # Close redeem modal if it remained open after the last inline error.
+        if modal_open:
+            runtime.click(REDEEM_MODAL_CLOSE_PT[0], REDEEM_MODAL_CLOSE_PT[1], post_delay=0.5)
 
         _return_to_main_hud(runtime)
         runtime.log(f"【兑换码兑换】完成：共提交 {len(codes)} 个，成功 {succeeded} 个（奖励请前往飞件箱领取）。")
