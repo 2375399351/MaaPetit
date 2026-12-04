@@ -460,16 +460,14 @@ class Exploration(Runtime):
         if binding.kind == "mouse":
             if foreground:
                 return adapter.click_mouse(binding.code, seconds=0.04)
-            # Background mouse advance clicks the center of the dialogue bubble via PostMessageW.
             if binding.code == 0:
                 return adapter.click_window_pos(640, 620, self._assist_pause, seconds=0.06)
             return False
-        # Foreground uses Maa's controller input (works with both Legacy and New Unity Input).
+        # Foreground uses native Maa key input (zero cursor movement).
         if foreground:
             return bool(self.controller.post_click_key(binding.code).wait().succeeded)
-        # Background: prefer WM_ACTIVATE + WM_KEYDOWN + WM_CHAR + WM_KEYUP, and if the
-        # game ignores background WM_KEYDOWN (e.g. Unity RawInput/New Input System),
-        # fall back to window-scoped WM_LBUTTONDOWN on the dialogue bubble.
+        # Background dialogue: prefer invisible window-scoped key first; fall back to
+        # borrowed-cursor click on the dialogue bubble only if the key stops advancing.
         if prefer_bg_click:
             return adapter.click_window_pos(640, 620, self._assist_pause, seconds=0.06)
         return adapter.click_window_key(binding.code, self._assist_pause, seconds=0.06)
@@ -483,15 +481,13 @@ class Exploration(Runtime):
         return adapter.click_window_pos(cx, cy, self._assist_pause, seconds=0.05)
 
     def _trigger_pickup(self, adapter: ForegroundInput, foreground: bool) -> bool:
+        # 3D world interact (`F`) requires foreground focus in 《星布谷地》.
+        if not foreground:
+            return False
         binding = self.game_keys.get("interact")
-        if foreground:
-            if binding.kind == "mouse":
-                return adapter.click_mouse(binding.code, seconds=0.04)
-            return bool(self.controller.post_click_key(binding.code).wait().succeeded)
-        # Background pickup ONLY sends window-scoped key messages — never borrow/move the mouse cursor.
-        if binding.kind == "key":
-            return adapter.click_window_key(binding.code, self._assist_pause, seconds=0.06)
-        return False
+        if binding.kind == "mouse":
+            return adapter.click_mouse(binding.code, seconds=0.04)
+        return bool(self.controller.post_click_key(binding.code).wait().succeeded)
 
     def _run_auto_reel(self, adapter: ForegroundInput, vision) -> tuple[str, int]:
         """Hold Left Mouse to reel a hooked fish, releasing whenever the red tension line appears."""
@@ -686,10 +682,10 @@ class Exploration(Runtime):
                             if not is_fg and not bg_use_click_fallback and binding.kind == "key":
                                 if bg_key_last_sig is not None and not self._sig_changed(bg_key_last_sig, sig):
                                     bg_key_stall_count += 1
-                                    if bg_key_stall_count >= 3:
+                                    if bg_key_stall_count >= 2:
                                         bg_use_click_fallback = True
                                         self.log(
-                                            "后台键盘消息连续 3 次未被游戏响应，已临时切换为短暂借用鼠标的后台点击推进。",
+                                            "后台键盘消息连续 2 次未被游戏响应，已临时切换为短暂借用鼠标的后台点击推进。",
                                             detail=True,
                                         )
                                 else:
@@ -762,18 +758,17 @@ class Exploration(Runtime):
 
                 if "pickup" in due:
                     pickup_acted = False
-                    # Guard: never trigger pickup during or right after a dialogue bubble.
+                    # Guard: 3D interact (`F`) requires foreground, never during or right after a dialogue bubble.
                     now_p = wall_time.monotonic()
                     in_dialogue_guard = dialogue_active_now or (now_p - last_dialogue_seen_at) < 0.55
-                    if not in_dialogue_guard and frame is not None and adapter.window_alive() and not self.stopped:
+                    if not in_dialogue_guard and frame is not None and adapter.foreground() and not self.stopped:
                         # If dialogue_on is disabled, still double-check no dialogue bubble is open.
                         if not dialogue_on and self._detector.ready and self._detector.detect(frame) is not None:
                             last_dialogue_seen_at = now_p
                         else:
                             p_hit = self._pickup.detect(frame, runtime=self)
-                            if p_hit is not None and adapter.window_alive() and not self.stopped:
-                                is_fg = adapter.foreground()
-                                pickup_acted = self._trigger_pickup(adapter, is_fg)
+                            if p_hit is not None and adapter.foreground() and not self.stopped:
+                                pickup_acted = self._trigger_pickup(adapter, True)
                                 if pickup_acted:
                                     pickups += 1
                                     if pickups == 1 or pickups % 20 == 0:

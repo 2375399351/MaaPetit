@@ -206,7 +206,7 @@ class Runtime:
         use_bg = self._use_background_input()
         if isinstance(target, int):
             if use_bg:
-                succeeded = bool(self._foreground_input().click_window_key(target))
+                succeeded = bool(self._foreground_input().pulse_key_brief_focus(target))
             else:
                 succeeded = bool(self.controller.post_click_key(target).wait().succeeded)
         else:
@@ -215,7 +215,7 @@ class Runtime:
                 self._foreground_guard(require_foreground=True)
                 succeeded = self._foreground_input().click_mouse(binding.code)
             elif use_bg:
-                succeeded = bool(self._foreground_input().click_window_key(binding.code))
+                succeeded = bool(self._foreground_input().pulse_key_brief_focus(binding.code))
             else:
                 succeeded = bool(self.controller.post_click_key(binding.code).wait().succeeded)
         if succeeded and post_delay > 0:

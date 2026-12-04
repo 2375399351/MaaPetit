@@ -92,6 +92,12 @@ class ForegroundInput:
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.user32.GetForegroundWindow.argtypes = []
         self.user32.GetForegroundWindow.restype = wintypes.HWND
+        self.user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        self.user32.SetForegroundWindow.restype = wintypes.BOOL
+        self.user32.BringWindowToTop.argtypes = [wintypes.HWND]
+        self.user32.BringWindowToTop.restype = wintypes.BOOL
+        self.user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        self.user32.IsWindowVisible.restype = wintypes.BOOL
         self.user32.IsWindow.argtypes = [wintypes.HWND]
         self.user32.IsWindow.restype = wintypes.BOOL
         self.user32.IsIconic.argtypes = [wintypes.HWND]
@@ -383,6 +389,38 @@ class ForegroundInput:
                 return None
             lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
             return lparam, sx, sy, cx, cy
+
+    def pulse_key_brief_focus(self, key: int) -> bool:
+        """Briefly focus the game window (~0.2s) to send a 3D hotkey, then restore the user's window."""
+        if type(key) is not int or not 0 < key < 256:
+            raise NavigationError("按键参数无效。")
+        if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
+            return False
+        if self.foreground():
+            return bool(self.controller.post_click_key(key).wait().succeeded)
+
+        prev_hwnd = int(self.user32.GetForegroundWindow() or 0)
+        succeeded = False
+        try:
+            self.controller.post_key_up(18).wait()
+            deadline = wall_time.monotonic() + 0.28
+            while not self.foreground() and wall_time.monotonic() < deadline:
+                if self.stopped():
+                    return False
+                wall_time.sleep(0.015)
+            if self.foreground() and not self.stopped():
+                succeeded = bool(self.controller.post_click_key(key).wait().succeeded)
+                wall_time.sleep(0.08)
+        finally:
+            if (
+                prev_hwnd
+                and prev_hwnd != self.hwnd
+                and self.user32.IsWindow(prev_hwnd)
+                and self.user32.IsWindowVisible(prev_hwnd)
+            ):
+                if not self.user32.SetForegroundWindow(prev_hwnd):
+                    self.user32.BringWindowToTop(prev_hwnd)
+        return succeeded
 
     def click_window_key(self, key, pause=None, seconds=.05):
         """Post an atomic window-scoped key pulse (back-to-back PostMessageW, zero gap)."""
