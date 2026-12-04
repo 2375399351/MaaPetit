@@ -214,7 +214,7 @@ class FishingAction(CustomAction):
                     casts += 1
                 else:
                     if aim_enabled:
-                        aim_status, aim_frame = aim_and_cast_reticle(
+                        aim_res = aim_and_cast_reticle(
                             runtime,
                             adapter,
                             coastal_vision,
@@ -222,13 +222,13 @@ class FishingAction(CustomAction):
                             mode="stationary",
                             fallback_hold_s=cast_hold,
                         )
-                        if aim_status == "stopped" or runtime.stopped:
+                        if aim_res.status == "stopped" or runtime.stopped:
                             return False
-                        if aim_status == "stamina":
+                        if aim_res.status == "stamina":
                             cont, ate_ok, exhausted_recoveries = self._try_fallback_eat(
                                 runtime,
                                 food_vision,
-                                aim_frame,
+                                aim_res.frame,
                                 auto_eat=auto_eat,
                                 exhausted_recoveries=exhausted_recoveries,
                                 reason="检测到角色没有力气无法继续抛竿",

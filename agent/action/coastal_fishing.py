@@ -236,6 +236,7 @@ class CoastalFishingAction(CustomAction):
         record_harvest: bool,
         harvest_counts: Counter[str],
         cast_idx: int,
+        drop_xy: tuple[int, int] | None = None,
     ) -> tuple[str, int]:
         """Confirm cast, wait for golden hook bite, reel in, and dismiss catch dialogue.
 
@@ -288,18 +289,22 @@ class CoastalFishingAction(CustomAction):
             runtime.sleep(0.45)
             return ("miss", eats_added)
 
-        # 2. Wait for golden hook bite icon.
+        # 2. Wait for golden hook bite icon (with early retract if target fish clearly swam away).
         bite_deadline = task_time.monotonic() + bite_timeout
         bite_start = task_time.monotonic()
         bite_hit: BiteHit | None = None
         early_dialogue = False
         cast_cancelled = False
         cancelled_by_stamina = False
+        escaped_retract = False
         tab_return_streak = 0
+        no_nearby_fish_streak = 0
+        last_escape_check_at = bite_start
         frame = check_frame
 
         while task_time.monotonic() < bite_deadline and not runtime.stopped:
             frame = runtime.capture()
+            now_b = task_time.monotonic()
             hit = vision.detect_bite(frame)
             if hit is not None:
                 bite_hit = hit
@@ -307,7 +312,7 @@ class CoastalFishingAction(CustomAction):
             if detector.detect(frame) is not None:
                 early_dialogue = True
                 break
-            if vision.tool_tab_ready and (task_time.monotonic() - bite_start) >= 1.8:
+            if vision.tool_tab_ready and (now_b - bite_start) >= 1.8:
                 if vision.is_tool_visible(frame):
                     tab_return_streak += 1
                     if tab_return_streak >= 3:
@@ -320,6 +325,25 @@ class CoastalFishingAction(CustomAction):
                         break
                 else:
                     tab_return_streak = 0
+
+            # Real bites on hooked fish arrive in ~4.5-7.5s. If >= 7.5s pass and no fish shadow
+            # remains anywhere near the bobber drop point for 3 checks, the fish swam away -> retract early.
+            if drop_xy is not None and (now_b - bite_start) >= 7.5 and (now_b - last_escape_check_at) >= 0.45:
+                last_escape_check_at = now_b
+                dx0, dy0 = drop_xy
+                ocean_b = segment_open_ocean(frame)
+                nearby = [
+                    f
+                    for f in detect_fish_shadows(frame, ocean_mask=ocean_b)
+                    if ((f.cx - dx0) ** 2 + (f.cy - dy0) ** 2) ** 0.5 <= 185.0
+                ]
+                if not nearby:
+                    no_nearby_fish_streak += 1
+                    if no_nearby_fish_streak >= 3:
+                        escaped_retract = True
+                        break
+                else:
+                    no_nearby_fish_streak = 0
             runtime.sleep(0.06)
 
         if runtime.stopped:
@@ -342,10 +366,13 @@ class CoastalFishingAction(CustomAction):
             return ("miss", eats_added)
 
         if bite_hit is None and not early_dialogue:
-            runtime.log(f"第 {cast_idx} 竿等待 {bite_timeout:.0f}s 未咬钩，收竿继续巡逻。", detail=True)
+            if escaped_retract:
+                runtime.log(f"第 {cast_idx} 竿落点附近鱼影已游走，提前收竿重寻。", detail=True)
+            else:
+                runtime.log(f"第 {cast_idx} 竿等待 {bite_timeout:.0f}s 未咬钩，收竿继续巡逻。", detail=True)
             adapter.click_mouse(0, seconds=0.08)
             runtime.sleep(0.95)
-            return ("miss", eats_added)
+            return ("escaped" if escaped_retract else "miss", eats_added)
 
         # 3. Reel in with top-down red-line bounds.
         reel_outcome = "new_catch" if early_dialogue else "timeout"
@@ -600,7 +627,7 @@ class CoastalFishingAction(CustomAction):
                                 f"多视角确认鱼影（位置 {int(best_fish.cx)},{int(best_fish.cy)}，面积 {best_fish.area_px}），开始闭环瞄准抛竿。",
                                 detail=True,
                             )
-                            aim_status, aim_frame = aim_and_cast_reticle(
+                            aim_res = aim_and_cast_reticle(
                                 runtime,
                                 adapter,
                                 coastal_vision,
@@ -615,15 +642,15 @@ class CoastalFishingAction(CustomAction):
                             stall_ticks = 0
                             lost_coast_ticks = 0
 
-                            if aim_status == "stopped" or runtime.stopped:
+                            if aim_res.status == "stopped" or runtime.stopped:
                                 return False
-                            if aim_status == "stamina":
+                            if aim_res.status == "stamina":
                                 if verify_yaw:
                                     relative_camera(runtime.controller, -verify_yaw, 0)
                                 cont, ate_ok, _ = self._try_fallback_eat(
                                     runtime,
                                     food_vision,
-                                    aim_frame,
+                                    aim_res.frame,
                                     auto_eat=auto_eat,
                                     exhausted_recoveries=0,
                                     reason="抛竿时检测到角色没有力气",
@@ -633,7 +660,7 @@ class CoastalFishingAction(CustomAction):
                                 if ate_ok:
                                     eats += 1
                                 continue
-                            if aim_status == "cancelled":
+                            if aim_res.status == "cancelled":
                                 if verify_yaw:
                                     relative_camera(runtime.controller, -verify_yaw, 0)
                                     runtime.sleep(0.08)
@@ -654,6 +681,7 @@ class CoastalFishingAction(CustomAction):
                                 record_harvest=record_harvest,
                                 harvest_counts=harvest_counts,
                                 cast_idx=casts,
+                                drop_xy=aim_res.drop_xy,
                             )
                             eats += eat_inc
                             if outcome == "stopped" or runtime.stopped:
@@ -662,6 +690,9 @@ class CoastalFishingAction(CustomAction):
                                 break
                             if outcome == "caught":
                                 catches += 1
+                            elif outcome == "escaped":
+                                # Fish swam away: brief cooldown so if it is still nearby we can re-aim quickly.
+                                skip_fish_until = task_time.monotonic() + 0.45
                             else:
                                 skip_fish_until = task_time.monotonic() + 1.8
 
