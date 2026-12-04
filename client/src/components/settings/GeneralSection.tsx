@@ -45,12 +45,10 @@ export function GeneralSection() {
     setAutoClearLogsOnLaunch,
     helpImproveSoftware,
     helpImproveRouteTelemetry,
-    helpImproveBlessingStats,
     runResultWebhook,
     setRunResultWebhook,
     setHelpImproveSoftware,
     setHelpImproveRouteTelemetry,
-    setHelpImproveBlessingStats,
     projectInterface,
   } = useAppStore();
 
@@ -408,23 +406,6 @@ export function GeneralSection() {
             value={telemetryBlocked ? false : helpImproveRouteTelemetry}
             disabled={telemetryBlocked}
             onChange={(v) => setHelpImproveRouteTelemetry(v)}
-          />
-        </div>
-
-        {/* 3. 祝福闪光统计 */}
-        <div className="flex items-center justify-between pt-3 border-t border-border">
-          <div className="pr-4">
-            <span className="text-sm font-medium text-text-primary">
-              {t('settings.helpImproveBlessingStats')}
-            </span>
-            <p className="text-xs text-text-muted mt-0.5">
-              {t('settings.helpImproveBlessingStatsHint')}
-            </p>
-          </div>
-          <SwitchButton
-            value={telemetryBlocked ? false : helpImproveBlessingStats}
-            disabled={telemetryBlocked}
-            onChange={(v) => setHelpImproveBlessingStats(v)}
           />
         </div>
       </div>

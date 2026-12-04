@@ -2,7 +2,6 @@ import i18n, { getInterfaceLangKey, setLanguage as setI18nLanguage } from '@/i18
 import { saveConfig } from '@/services/configService';
 import { maaService } from '@/services/maaService';
 import { isTaskAvailable } from '@/utils/developerTasks';
-import { migrateNikkiOptionValues } from '@/utils/nikkiOptions';
 import { isTelemetryBlockedByBuild, setTelemetryEnabled } from '@/services/telemetryService';
 import {
   type AccentColor,
@@ -144,7 +143,7 @@ function cleanOptionValues(
   pi: ProjectInterface | null,
 ): Record<string, OptionValue> {
   if (!pi?.option) return {};
-  return sanitizeOptionValues(migrateNikkiOptionValues(optionValues), pi.option, (message) => loggers.config.warn(message));
+  return sanitizeOptionValues(optionValues, pi.option, (message) => loggers.config.warn(message));
 }
 
 function restoreOptionValuesFromConfig(
@@ -242,6 +241,7 @@ const MAX_RECENTLY_CLOSED = 30;
 /** 已移除的内置强调色，读取旧配置时回到默认主题。 */
 const RETIRED_ACCENTS = new Set<string>([
   'emerald', 'lava', 'titanium', 'celadon', 'danxia', 'deepsea', 'cambrian', 'pearl',
+  'rosegold', 'gold', 'celeste', 'meadow', 'starsea', 'dream', 'slate',
 ]);
 
 export const useAppStore = create<AppState>()(
@@ -252,7 +252,7 @@ export const useAppStore = create<AppState>()(
 
     // 主题和语言
     theme: 'light',
-    accentColor: 'rosegold',
+    accentColor: 'clover',
     language: 'system',
     backgroundImage: undefined,
     backgroundOpacity: 50,
@@ -363,7 +363,7 @@ export const useAppStore = create<AppState>()(
         }));
         const { theme, accentColor } = get();
         if (accentColor === accent.name) {
-          const defaultAccent: AccentColor = 'rosegold';
+          const defaultAccent: AccentColor = 'clover';
           set({ accentColor: defaultAccent });
           const mode = resolveThemeMode(theme);
           applyTheme(mode, defaultAccent);
@@ -377,10 +377,11 @@ export const useAppStore = create<AppState>()(
       if (!isTauri()) patchWebUIAppearance({ customAccents: get().customAccents });
     },
 
-    // 快捷键设置（默认：F10 开始任务，F11 结束任务）
+    // 快捷键设置（默认：F10 开始任务，F11 结束任务，F9 开关自动对话）
     hotkeys: {
       startTasks: 'F10',
       stopTasks: 'F11',
+      toggleDialogue: 'F9',
     },
     setHotkeys: (hotkeys) => set({ hotkeys }),
 
@@ -1296,7 +1297,7 @@ export const useAppStore = create<AppState>()(
 
       // 配置里可能保存着已移除的旧预设，自定义强调色稍后注册，这里只认旧预设名。
       const savedAccent = config.settings.accentColor as AccentColor | undefined;
-      const configAccentColor: AccentColor = !savedAccent || RETIRED_ACCENTS.has(savedAccent) ? 'rosegold' : savedAccent;
+      const configAccentColor: AccentColor = !savedAccent || RETIRED_ACCENTS.has(savedAccent) ? 'clover' : savedAccent;
 
       // WebUI 模式下：缓存后端外观 & 布局设置，使用 localStorage 本地值
       const isWebUI = !isTauri();

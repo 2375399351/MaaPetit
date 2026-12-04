@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import sys
 
@@ -12,11 +13,16 @@ for candidate in (str(project_dir), str(agent_dir)):
     if candidate not in sys.path:
         sys.path.insert(0, candidate)
 
+maafw_dir = project_dir / "maafw"
+if maafw_dir.is_dir():
+    os.environ["MAAFW_BINARY_PATH"] = str(maafw_dir)
+
 from maa.agent.agent_server import AgentServer
 from maa.toolkit import Toolkit
 
 import agent.action.daily_config
 import agent.action.daily_tasks
+import agent.action.exploration
 import agent.action.fishing
 import agent.action.game_key
 import agent.action.start_game

@@ -1,5 +1,102 @@
 {
+  "global_option": [
+    "GameKey_Skip",
+    "AssistDialogueChoice"
+  ],
+  "setting": [
+    {
+      "name": "game_keys",
+      "label": "游戏键位与对话辅助",
+      "option": [
+        "GameKey_Skip",
+        "AssistDialogueChoice"
+      ],
+      "default_expand": true
+    }
+  ],
   "option": {
+    "AssistDialogueChoice": {
+      "type": "select",
+      "label": "自动对话选项策略",
+      "description": "出现右侧对话选项胶囊时的处理方式，默认自动点击第一项以全自动推剧情。",
+      "default_case": "first",
+      "cases": [
+        {
+          "name": "first",
+          "label": "自动选第一项（推荐）",
+          "pipeline_override": {
+            "MaaPetit_Assist_DialogueChoice": {
+              "custom_action_param": {
+                "mode": "first"
+              }
+            }
+          }
+        },
+        {
+          "name": "single",
+          "label": "仅自动选唯一选项",
+          "pipeline_override": {
+            "MaaPetit_Assist_DialogueChoice": {
+              "custom_action_param": {
+                "mode": "single"
+              }
+            }
+          }
+        },
+        {
+          "name": "pause",
+          "label": "遇到选项暂停",
+          "pipeline_override": {
+            "MaaPetit_Assist_DialogueChoice": {
+              "custom_action_param": {
+                "mode": "pause"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GameKey_Skip": {
+      "type": "select",
+      "label": "自动对话推进键",
+      "description": "常驻自动对话检测到对白显现或推进图标时触发的按键，默认 F 键，也可切换为空格键或鼠标左键。",
+      "default_case": "f",
+      "cases": [
+        {
+          "name": "f",
+          "label": "F（推荐）",
+          "pipeline_override": {
+            "MaaPetit_Key_Skip": {
+              "custom_action_param": {
+                "key": "f"
+              }
+            }
+          }
+        },
+        {
+          "name": "space",
+          "label": "Space（空格）",
+          "pipeline_override": {
+            "MaaPetit_Key_Skip": {
+              "custom_action_param": {
+                "key": "space"
+              }
+            }
+          }
+        },
+        {
+          "name": "mouse_left",
+          "label": "鼠标左键",
+          "pipeline_override": {
+            "MaaPetit_Key_Skip": {
+              "custom_action_param": {
+                "key": "MouseLeft"
+              }
+            }
+          }
+        }
+      ]
+    },
     "GameKey_Phone": {
       "type": "select",
       "label": "手机键",

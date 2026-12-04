@@ -55,7 +55,7 @@ export function AiAssistantSection() {
       <CopyBlock title="Claude Code" text={`claude mcp add maapetit -- "${python}" "${server}"${flag}`} />
       <CopyBlock title="Codex（~/.codex/config.toml）" text={codex} />
       <CopyBlock title="Skill：复制到 ~/.claude/skills 或 ~/.codex/skills" text={`${root}\\ai\\skills\\maapetit-setup`} />
-      <CopyBlock title="然后可以这样说" text="请用 maapetit 帮我完成 MaaPetit 的首次配置，我想每天跑完日常并追全祝福闪光。" />
+      <CopyBlock title="然后可以这样说" text="请用 maapetit 帮我完成 MaaPetit 的首次配置，我想每天跑完《星布谷地》日常并开启常驻自动对话。" />
     </div>
   </section>;
 }

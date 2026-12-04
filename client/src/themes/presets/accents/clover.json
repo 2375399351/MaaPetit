@@ -1,0 +1,10 @@
+{
+  "name": "clover",
+  "label": {"zh-CN": "星野苔绿", "zh-TW": "星野苔綠", "en-US": "Starfield Clover"},
+  "default": "#2f7d57",
+  "hover": "#246646",
+  "secondary": "#c88a24",
+  "light": "#e2f2e9",
+  "lightDark": "#1e3328",
+  "dark": {"default": "#7fd4a4", "hover": "#99e0b8", "secondary": "#f0c869"}
+}

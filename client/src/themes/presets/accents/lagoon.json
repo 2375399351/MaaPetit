@@ -1,0 +1,10 @@
+{
+  "name": "lagoon",
+  "label": {"zh-CN": "星屿海蓝", "zh-TW": "星嶼海藍", "en-US": "Starry Lagoon"},
+  "default": "#237483",
+  "hover": "#1b5f6c",
+  "secondary": "#c88a24",
+  "light": "#e0f1f4",
+  "lightDark": "#1c3136",
+  "dark": {"default": "#77cdd9", "hover": "#94dae4", "secondary": "#f0c869"}
+}

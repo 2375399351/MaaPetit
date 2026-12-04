@@ -24,7 +24,7 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "interact": ("F", "交互／拾取"),
     "tool_ring": ("T", "工具环"),
     "action_wheel": ("G", "反应动作"),
-    "skip": ("Space", "跳过／确认"),
+    "skip": ("F", "跳过／推进对话"),
     "sprint": ("Shift", "加速走"),
     "jump": ("Space", "跳跃／跨越"),
     # Movement

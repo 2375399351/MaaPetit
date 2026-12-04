@@ -1,0 +1,34 @@
+{
+  "option": {
+    "AssistDialogue": {
+      "type": "switch",
+      "label": "自动对话",
+      "description": "检测到对白气泡时自动按 F 加速显现并推进，遇到对话分支选项自动暂停由你选择。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "MaaPetit_Assist_Dialogue": {
+              "custom_action_param": {
+                "value": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_Assist_Dialogue": {
+              "custom_action_param": {
+                "value": false
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -19,13 +19,12 @@ const logger = createLogger('Theme');
 // 静态导入所有主题预设（Vite 需要静态导入才能正确打包）
 import lightTheme from './presets/light.json';
 import darkTheme from './presets/dark.json';
-import rosegoldAccent from './presets/accents/rosegold.json';
-import goldAccent from './presets/accents/gold.json';
-import celesteAccent from './presets/accents/celeste.json';
-import meadowAccent from './presets/accents/meadow.json';
-import starseaAccent from './presets/accents/starsea.json';
-import dreamAccent from './presets/accents/dream.json';
-import slateAccent from './presets/accents/slate.json';
+import cloverAccent from './presets/accents/clover.json';
+import lagoonAccent from './presets/accents/lagoon.json';
+import starlightAccent from './presets/accents/starlight.json';
+import terracottaAccent from './presets/accents/terracotta.json';
+import twilightAccent from './presets/accents/twilight.json';
+import pebbleAccent from './presets/accents/pebble.json';
 
 /** 模式主题映射 */
 const modeThemes: Record<ThemeMode, ModeTheme> = {
@@ -35,17 +34,16 @@ const modeThemes: Record<ThemeMode, ModeTheme> = {
 
 /** 强调色主题映射（内置预设） */
 const accentThemes: Record<AccentColor, AccentTheme> = {
-  rosegold: rosegoldAccent as AccentTheme,
-  gold: goldAccent as AccentTheme,
-  celeste: celesteAccent as AccentTheme,
-  meadow: meadowAccent as AccentTheme,
-  starsea: starseaAccent as AccentTheme,
-  dream: dreamAccent as AccentTheme,
-  slate: slateAccent as AccentTheme,
+  clover: cloverAccent as AccentTheme,
+  lagoon: lagoonAccent as AccentTheme,
+  starlight: starlightAccent as AccentTheme,
+  terracotta: terracottaAccent as AccentTheme,
+  twilight: twilightAccent as AccentTheme,
+  pebble: pebbleAccent as AccentTheme,
 };
 
 /** 默认强调色；配置中保存的旧预设已移除时也回到这里。 */
-const DEFAULT_ACCENT: AccentColor = 'rosegold';
+const DEFAULT_ACCENT: AccentColor = 'clover';
 
 /** 白字在强调色上看不清时改用深色字，自定义强调色同样适用。 */
 function onAccentColor(hex: string): string {
@@ -54,7 +52,7 @@ function onAccentColor(hex: string): string {
     return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
   };
   const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
-  return 1.05 / (luminance + 0.05) >= 4.5 ? '#ffffff' : '#1f1c1d';
+  return 1.05 / (luminance + 0.05) >= 4.5 ? '#ffffff' : '#171f1d';
 }
 
 /** 运行时注册的自定义强调色主题
@@ -71,13 +69,13 @@ const registeredCustomAccentNames = new Set<AccentColor>();
  * 成功、警告、错误按昼夜模式配置，信息色跟随当前模式的强调色。
  */
 const semanticColors = {
-  light: { success: '#347452', warning: '#92601c', error: '#b94255' },
-  dark: { success: '#9ed8b8', warning: '#f0ca8b', error: '#ffa4b0' },
+  light: { success: '#2d7a52', warning: '#a87018', error: '#c0443d' },
+  dark: { success: '#87d8ab', warning: '#f0c875', error: '#f59891' },
 };
 
 /** 当前主题状态 */
 let currentMode: ThemeMode = 'light';
-let currentAccent: AccentColor = 'rosegold';
+let currentAccent: AccentColor = 'clover';
 
 /**
  * 将主题配置应用到 CSS 变量
@@ -127,7 +125,7 @@ function applyCSSVariables(mode: ModeTheme, accent: AccentTheme, isDark: boolean
   root.style.setProperty('--color-warning', semantic.warning);
   root.style.setProperty('--color-error', semantic.error);
   // Logs have their own readable information color even with a dark custom accent.
-  root.style.setProperty('--color-log-info', isDark ? '#f0a8bd' : '#9c4560');
+  root.style.setProperty('--color-log-info', isDark ? '#7fd4a4' : '#246646');
 }
 
 /**

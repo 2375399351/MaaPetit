@@ -1,8 +1,4 @@
 import { useAccountStateStore, periodCompleted, periodTaskLabel, crownTargetStars, crownProgress } from '@/stores/accountStateStore';
-import { realmCollectionEnabled, realmCraftingEnabled, realmOptionActive, realmOptionBackup, realmOptionLabel } from '@/utils/nikkiOptions';
-import { GlowPrepConfigPanel } from './GlowPrepConfigPanel';
-import { RealmModeSwitch } from './RealmModeSwitch';
-import { XinghaiScoreHint, xinghaiSummary } from './XinghaiScoreHint';
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSortable } from '@dnd-kit/sortable';
@@ -169,7 +165,6 @@ function isOptionResourceIncompatible(
 function OptionListRenderer({
   instanceId,
   taskId,
-  taskName,
   optionKeys,
   optionValues,
   disabled,
@@ -178,7 +173,6 @@ function OptionListRenderer({
 }: {
   instanceId: string;
   taskId: string;
-  taskName: string;
   optionKeys: string[];
   optionValues: Record<string, import('@/types/interface').OptionValue>;
   disabled: boolean;
@@ -313,12 +307,6 @@ function OptionListRenderer({
             optionKey={group.optionKey}
             value={optionValues[group.optionKey]}
             disabled={disabled || optionIncompatible}
-            labelOverride={taskName === 'realm_challenge' ? realmOptionLabel(group.optionKey, optionValues) : undefined}
-            inactiveHint={taskName === 'realm_challenge' && !realmOptionActive(group.optionKey, optionValues)
-              ? group.optionKey === 'WeeklyTargets'
-                ? { label: '周本优先已关闭', description: '开启“优先完成每周幻境”后，按此处所选目标使用本周剩余挑战次数。' }
-                : { label: '补分备用', description: '朝夕心愿允许用活跃能量补分时，会根据当天心愿按需使用此处设置。剩余活跃能量按上方所选消耗方式处理。' }
-              : undefined}
             controllerIncompatible={optionIncompatible}
             parentIncompatibilityReason={parentIncompatibilityReason}
           />
@@ -617,31 +605,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     }[] = [];
     const maxPreviews = 3;
 
-    if (task.taskName === 'xinghai') {
-      const summary = xinghaiSummary(task.optionValues, account?.rotation);
-      if (summary) {
-        previews.push({ key: 'today', label: '今日可达', value: `${summary.reachable} 分`, type: 'select' },
-          { key: 'tasks', label: '已选任务', value: `${summary.enabled}/${summary.total}`, type: 'select' });
-        return previews;
-      }
-    }
-    if (task.taskName === 'realm_challenge') {
-      const modeName = realmCollectionEnabled(task.optionValues)
-        ? '五星闪光全收集'
-        : realmCraftingEnabled(task.optionValues)
-          ? '制衣材料全收集'
-          : '日常消耗';
-      previews.push({ key: 'mode', label: '模式', value: modeName, type: 'select' });
-    }
-
     for (const optionKey of taskDef.option || []) {
-      if (task.taskName === 'realm_challenge' && (
-        optionKey === 'CollectionMode'
-        || optionKey === 'CraftingCollectionMode'
-        || !realmOptionActive(optionKey, task.optionValues)
-      )) {
-        continue;
-      }
       if (previews.length >= maxPreviews) break;
 
       // 优先从 projectInterface 查找，MXU 特殊任务从注册表查找
@@ -652,10 +616,9 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       if (!optionDef) continue;
 
       // MXU 特殊任务的 label 是 i18n key，需要用 t() 翻译
-      const optionLabel = (task.taskName === 'realm_challenge' && realmOptionLabel(optionKey, task.optionValues))
-        || (isMxuOption
-          ? t(optionDef.label || optionKey)
-          : resolveI18nText(optionDef.label, langKey) || optionKey);
+      const optionLabel = isMxuOption
+        ? t(optionDef.label || optionKey)
+        : resolveI18nText(optionDef.label, langKey) || optionKey;
       const optionValue = task.optionValues[optionKey];
 
       if (optionDef.type === 'switch') {
@@ -1153,12 +1116,6 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
         )}
       </div>
 
-      {task.taskName === 'xinghai' && !task.expanded && (
-        <div className="px-3 pb-2 empty:hidden">
-          <XinghaiScoreHint values={task.optionValues} compact />
-        </div>
-      )}
-
       {/* 展开面板（描述和/或选项）- 使用 grid 动画实现平滑展开/折叠 */}
       {canExpand && (
         <div
@@ -1193,48 +1150,17 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                 </Tooltip>
               )}
               {/* 选项列表 - 仅在有选项时显示 */}
-              {task.taskName === 'glow_material_prep' && (
-                <GlowPrepConfigPanel compact />
-              )}
-              {task.taskName === 'realm_challenge' && (
-                <RealmModeSwitch instanceId={instanceId} taskId={task.id} values={task.optionValues}
-                  disabled={!canEditOptions || isIncompatible} />
-              )}
               {hasOptions && (
                 <OptionListRenderer
                   instanceId={instanceId}
                   taskId={task.id}
-                  taskName={task.taskName}
-                  optionKeys={task.taskName === 'realm_challenge'
-                    ? (taskDef.option || []).filter((key) => key !== 'CollectionMode'
-                      && key !== 'CraftingCollectionMode'
-                      && !realmOptionBackup(key, task.optionValues)
-                      && (realmOptionActive(key, task.optionValues) || key === 'WeeklyTargets'))
-                    : taskDef.option || []}
+                  optionKeys={taskDef.option || []}
                   optionValues={task.optionValues}
                   disabled={!canEditOptions || isIncompatible}
                   currentControllerName={currentControllerName}
                   currentResourceName={currentResourceName}
                 />
               )}
-              {task.taskName === 'realm_challenge' && (taskDef.option || []).some((key) => realmOptionBackup(key, task.optionValues)) && (
-                <details className="mt-3 rounded-lg border border-border bg-bg-secondary px-3 py-2">
-                  <summary className="cursor-pointer text-xs text-text-secondary">朝夕心愿补分备用设置</summary>
-                  <div className="mt-3">
-                    <OptionListRenderer
-                      instanceId={instanceId}
-                      taskId={task.id}
-                      taskName={task.taskName}
-                      optionKeys={(taskDef.option || []).filter((key) => realmOptionBackup(key, task.optionValues))}
-                      optionValues={task.optionValues}
-                      disabled={!canEditOptions || isIncompatible}
-                      currentControllerName={currentControllerName}
-                      currentResourceName={currentResourceName}
-                    />
-                  </div>
-                </details>
-              )}
-              {task.taskName === "xinghai" && <div className="mt-3"><XinghaiScoreHint values={task.optionValues} /></div>}
             </div>
           </div>
         </div>

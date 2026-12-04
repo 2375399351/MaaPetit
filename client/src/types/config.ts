@@ -128,6 +128,8 @@ export interface HotkeySettings {
   startTasks: string;
   /** 结束任务快捷键（例如：F11） */
   stopTasks: string;
+  /** 开关常驻自动对话快捷键（例如：F9） */
+  toggleDialogue?: string;
   /** 全局快捷键（窗口失焦时也生效） */
   globalEnabled?: boolean;
 }
@@ -239,12 +241,13 @@ export function normalizeAddTaskPanelHeight(value: unknown): number {
 }
 
 // 默认强调色
-export const defaultAccentColor: AccentColor = 'rosegold';
+export const defaultAccentColor: AccentColor = 'clover';
 
 // 默认快捷键设置
 export const defaultHotkeySettings: HotkeySettings = {
   startTasks: 'F10',
   stopTasks: 'F11',
+  toggleDialogue: 'F9',
 };
 
 // 默认配置

@@ -46,5 +46,13 @@
       "action": "jump",
       "key": "space"
     }
+  },
+  "MaaPetit_Key_Skip": {
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "skip",
+      "key": "f"
+    }
   }
 }

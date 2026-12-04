@@ -1,11 +1,12 @@
 import { useAccountStateStore } from '@/stores/accountStateStore';
-import { BlessingProgressPage } from '@/components/BlessingProgressPage';
-import { ExplorationPage } from '@/components/ExplorationPage';
-import { ResonancePage } from '@/components/ResonancePage';
-import { WardrobePage } from '@/components/WardrobePage';
-import { RouteEditorPage } from '@/components/routes/RouteEditorPage';
-import { monitorResonance } from '@/services/resonanceService';
-import { explorationOwnsWindow, initializeExploration, monitorExploration, useExplorationStore } from '@/services/explorationService';
+import {
+  explorationOwnsWindow,
+  initializeExploration,
+  monitorExploration,
+  setExplorationEnabled,
+  useExplorationStore,
+} from '@/services/explorationService';
+import { fishingBusy } from '@/services/fishingService';
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import {
   useAppStore,
@@ -152,8 +153,6 @@ const LazyVersionWarningModal = lazy(async () => {
 
 function App() {
   const logRetentionDays = useAppStore((state) => state.logRetentionDays);
-  useEffect(() => monitorExploration(), []);
-  useEffect(() => monitorResonance(), []);
   useEffect(() => {
     const refresh = () => void useAccountStateStore.getState().refresh().catch(() => {});
     refresh();
@@ -161,6 +160,7 @@ function App() {
     window.addEventListener("focus", refresh);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, []);
+  useEffect(() => monitorExploration(), []);
   const [loadingState, setLoadingState] = useState<LoadingState>('loading');
   useEffect(() => {
     if (loadingState !== 'success' || !isTauri() || !logRetentionDays) return;
@@ -438,8 +438,7 @@ function App() {
     if (state.autoInstallPending) return;
     if (autoTaskLaunchPendingRef.current) return;
     if (state.instances.some((i) => i.isRunning)) return;
-    const exploration = useExplorationStore.getState();
-    if (exploration.enabled || explorationOwnsWindow() || !['off', 'error'].includes(exploration.status)) return;
+    if (explorationOwnsWindow() || fishingBusy()) return;
 
     log.info('自动安装更新：条件满足，弹出安装');
     state.setAutoInstallPending(true);
@@ -458,12 +457,6 @@ function App() {
       }
     });
   }, [tryAutoInstallUpdate]);
-
-  useEffect(() => useExplorationStore.subscribe((state, prev) => {
-    if (state.status !== prev.status && !state.enabled && ['off', 'error'].includes(state.status)) {
-      tryAutoInstallUpdate();
-    }
-  }), [tryAutoInstallUpdate]);
 
   // 自动下载函数
   const startAutoDownload = useCallback(
@@ -744,7 +737,6 @@ function App() {
       if (config.instances.length > 0) {
         importConfig(config);
       }
-      initializeExploration(config.settings.explorationEnabled ?? false);
 
       // 初始化匿名遥测（仅当 interface 声明了 telemetry.sentry.dsn 且非调试 / 开发版本）
       // 即便用户当前关闭，也传入配置以便后端缓存，用户在设置中开启时无需重启
@@ -953,6 +945,9 @@ function App() {
       setLoadingState('success');
       // 完成配置加载后，允许后续状态变更自动保存
       setConfigPersistenceReady(true);
+      if (isTauri()) {
+        initializeExploration(useAppStore.getState().explorationEnabled);
+      }
 
       // 浏览器环境：设置后端直连端口并建立 WebSocket 连接
       if (!isTauri() && result.webServerPort) {
@@ -989,80 +984,6 @@ function App() {
         } else if (currentInstances.length === 0) {
           // 无预设或已初始化且无实例 → 创建默认实例
           createInstance(t('instance.defaultName'));
-        }
-
-        // Upgrade the default pages once, retaining saved task choices
-        // and any additional pages the user created.
-        if (pi?.name === 'MaaPetit' && presets?.some((preset) => preset.name === 'Daily') &&
-            useAppStore.getState().nikkiPresetVersion < 1) {
-          const defaultIds: string[] = [];
-          for (const preset of presets) {
-            const state = useAppStore.getState();
-            const label = state.resolveI18nText(preset.label, getInterfaceLangKey(state.language)) || preset.name;
-            const existing = state.instances.find((instance) => instance.name === label ||
-              (preset.name === 'Daily' && instance.name === '日常'));
-            const id = existing?.id ?? state.createInstance(label, true);
-            if (!existing) state.applyPreset(id, preset.name);
-            else if (existing.name !== label) state.renameInstance(id, label);
-            defaultIds.push(id);
-          }
-          useAppStore.setState((state) => ({
-            instances: [
-              ...defaultIds.flatMap((id) => state.instances.filter((instance) => instance.id === id)
-                .map((instance) => {
-                  if (instance.id !== defaultIds[0]) return instance;
-                  const tasks = [...instance.selectedTasks];
-                  const crystalIndex = tasks.findIndex((task) => task.taskName === 'starlight_crystals');
-                  if (crystalIndex < 0 || !tasks.some((task) => task.taskName === 'xinghai')) return instance;
-                  const [crystal] = tasks.splice(crystalIndex, 1);
-                  tasks.splice(tasks.findIndex((task) => task.taskName === 'xinghai'), 0, crystal);
-                  return { ...instance, selectedTasks: tasks };
-                })),
-              ...state.instances.filter((instance) => !defaultIds.includes(instance.id)),
-            ],
-            nikkiPresetVersion: 1,
-          }));
-        }
-
-        // Add mail once to the saved daily page, preserving user task choices.
-        const mailboxTask = pi?.name === 'MaaPetit' && pi.task.find((task) => task.name === 'mailbox');
-        if (mailboxTask && useAppStore.getState().nikkiPresetVersion < 2) {
-          for (const instance of useAppStore.getState().instances) {
-            if (instance.name !== '全套日常' && instance.name !== '日常') continue;
-            const monthlyIndex = instance.selectedTasks.findIndex((task) => task.taskName === 'monthly_pass');
-            if (monthlyIndex < 0 || instance.selectedTasks.some((task) => task.taskName === 'mailbox')) continue;
-            useAppStore.getState().addTaskToInstance(instance.id, mailboxTask);
-            useAppStore.getState().reorderTasks(instance.id, instance.selectedTasks.length, monthlyIndex + 1);
-          }
-          useAppStore.setState({ nikkiPresetVersion: 2 });
-        }
-
-        // Organization now runs inside the realm task: retire the default pages
-        // whose only job was the removed warehouse task, keeping customized ones.
-        if (pi?.name === 'MaaPetit' && useAppStore.getState().nikkiPresetVersion < 6) {
-          for (const instance of useAppStore.getState().instances) {
-            const state = useAppStore.getState();
-            if (state.instances.length > 1 && ['全收集初始化', '初始化表', '祝福闪光全收集'].includes(instance.name)
-                && instance.selectedTasks.every((task) => task.taskName === '__MXU_PRETASK__start_game')
-                && !instance.schedulePolicies?.length) {
-              state.removeInstance(instance.id);
-            }
-          }
-          useAppStore.setState({ nikkiPresetVersion: 6 });
-        }
-
-        // Statistics moved into General -> Help Improve Software: keep an earlier opt-out.
-        if (pi?.name === 'MaaPetit' && useAppStore.getState().nikkiPresetVersion < 8) {
-          const state = useAppStore.getState();
-          const globalSaved = state.globalOptionValues?.CollectionStats;
-          const optedOut =
-            (globalSaved?.type === 'switch' && !globalSaved.value) ||
-            state.instances.some((instance) => instance.selectedTasks.some((task) => {
-              const saved = task.optionValues.CollectionStats;
-              return saved?.type === 'switch' && !saved.value;
-            }));
-          if (optedOut) state.setHelpImproveBlessingStats(false);
-          useAppStore.setState({ nikkiPresetVersion: 8 });
         }
       }, 0);
 
@@ -1745,6 +1666,7 @@ function App() {
 
       const startKey = hotkeys?.startTasks || 'F10';
       const stopKey = hotkeys?.stopTasks || 'F11';
+      const toggleDialogueKey = hotkeys?.toggleDialogue || 'F9';
 
       if (combo === startKey) {
         e.preventDefault();
@@ -1762,6 +1684,17 @@ function App() {
         return;
       }
 
+      if (combo === toggleDialogueKey && isTauri()) {
+        e.preventDefault();
+        const next = !useExplorationStore.getState().enabled;
+        if (next) useAppStore.getState().setExplorationFeature('AssistDialogue', true);
+        setExplorationEnabled(next);
+        toast.info(next ? `常驻自动对话已开启（${toggleDialogueKey}）` : `常驻自动对话已暂停（${toggleDialogueKey}）`, {
+          id: 'dialogue-hotkey-toggle',
+        });
+        return;
+      }
+
       // F12 - 开发者工具（生产环境屏蔽）
       if (e.key === 'F12' && import.meta.env.PROD) {
         e.preventDefault();
@@ -1773,55 +1706,109 @@ function App() {
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [devMode]);
 
-  // 全局快捷键（窗口失焦时也生效）
+  // 全局快捷键（窗口失焦时也生效；支持键盘及鼠标中键/侧键）
   const hotkeys = useAppStore((state) => state.hotkeys);
   useEffect(() => {
     const { setGlobalHotkeyError } = useAppStore.getState();
     if (!hotkeys?.globalEnabled) {
       setGlobalHotkeyError(null);
+      if (isTauri()) {
+        void invoke('set_mouse_hotkeys', { bindings: [] }).catch(() => {});
+      }
       return;
     }
     if (!isTauri()) return; // 浏览器环境不支持全局快捷键
 
     const startKey = hotkeys.startTasks || 'F10';
     const stopKey = hotkeys.stopTasks || 'F11';
+    const toggleDialogueKey = hotkeys.toggleDialogue || 'F9';
+    const mouseVkMap: Record<string, number> = {
+      MouseMiddle: 0x04,
+      MouseX1: 0x05,
+      MouseX2: 0x06,
+    };
+    const formatHotkeyLabel = (k: string) =>
+      k === 'MouseX1' ? '侧键1' : k === 'MouseX2' ? '侧键2' : k === 'MouseMiddle' ? '中键' : k;
 
     // Ctrl -> CommandOrControl
     const toTauriKey = (k: string) => k.replace(/^Ctrl\+/i, 'CommandOrControl+');
 
     const GLOBAL_HOTKEY_THROTTLE_MS = 1000;
+    const DIALOGUE_TOGGLE_THROTTLE_MS = 400;
     let lastStartTime = 0;
+    let lastDialogueToggleTime = 0;
+
+    const triggerAction = (action: 'start' | 'stop' | 'toggleDialogue') => {
+      const capture = document.documentElement.dataset.maapetitKeyCapture;
+      if (capture === 'active' || Number(capture) > Date.now()) return;
+      const now = Date.now();
+      if (action === 'start') {
+        if (now - lastStartTime < GLOBAL_HOTKEY_THROTTLE_MS) return;
+        lastStartTime = now;
+        document.dispatchEvent(
+          new CustomEvent('mxu-start-tasks', {
+            detail: { source: 'global-hotkey', combo: startKey },
+          }),
+        );
+      } else if (action === 'stop') {
+        document.dispatchEvent(
+          new CustomEvent('mxu-stop-tasks', {
+            detail: { source: 'global-hotkey', combo: stopKey },
+          }),
+        );
+      } else if (action === 'toggleDialogue') {
+        if (now - lastDialogueToggleTime < DIALOGUE_TOGGLE_THROTTLE_MS) return;
+        lastDialogueToggleTime = now;
+        const next = !useExplorationStore.getState().enabled;
+        if (next) useAppStore.getState().setExplorationFeature('AssistDialogue', true);
+        setExplorationEnabled(next);
+        const label = formatHotkeyLabel(toggleDialogueKey);
+        toast.info(next ? `常驻自动对话已开启（${label}）` : `常驻自动对话已暂停（${label}）`, {
+          id: 'dialogue-hotkey-toggle',
+        });
+      }
+    };
+
+    let unlistenMouse: (() => void) | null = null;
     const registerKeys = async () => {
-      // 记录正在注册的按键，失败时用于告知用户具体是哪个组合键
       let registeringKey = startKey;
       try {
-        const { register } = await getGlobalShortcut();
-        await register(toTauriKey(startKey), () => {
-          const capture = document.documentElement.dataset.maapetitKeyCapture;
-          if (capture === 'active' || Number(capture) > Date.now()) return;
-          const now = Date.now();
-          if (now - lastStartTime < GLOBAL_HOTKEY_THROTTLE_MS) return;
-          lastStartTime = now;
-          document.dispatchEvent(
-            new CustomEvent('mxu-start-tasks', {
-              detail: { source: 'global-hotkey', combo: startKey },
-            }),
-          );
-        });
-        registeringKey = stopKey;
-        // 避免重复注册相同的键
-        if (stopKey !== startKey) {
-          await register(toTauriKey(stopKey), () => {
-            const capture = document.documentElement.dataset.maapetitKeyCapture;
-          if (capture === 'active' || Number(capture) > Date.now()) return;
-            document.dispatchEvent(
-              new CustomEvent('mxu-stop-tasks', {
-                detail: { source: 'global-hotkey', combo: stopKey },
-              }),
-            );
+        const entries: { action: 'start' | 'stop' | 'toggleDialogue'; key: string }[] = [
+          { action: 'start', key: startKey },
+        ];
+        if (stopKey !== startKey) entries.push({ action: 'stop', key: stopKey });
+        if (toggleDialogueKey !== startKey && toggleDialogueKey !== stopKey) {
+          entries.push({ action: 'toggleDialogue', key: toggleDialogueKey });
+        }
+
+        const mouseBindings: { action: string; vk: number }[] = [];
+        const keyboardEntries: typeof entries = [];
+        for (const item of entries) {
+          const vk = mouseVkMap[item.key];
+          if (vk) mouseBindings.push({ action: item.action, vk });
+          else keyboardEntries.push(item);
+        }
+
+        if (keyboardEntries.length > 0) {
+          const { register } = await getGlobalShortcut();
+          for (const item of keyboardEntries) {
+            registeringKey = item.key;
+            await register(toTauriKey(item.key), () => triggerAction(item.action));
+          }
+        }
+
+        await invoke('set_mouse_hotkeys', { bindings: mouseBindings });
+        if (mouseBindings.length > 0) {
+          const { listen } = await import('@tauri-apps/api/event');
+          unlistenMouse = await listen<string>('mxu-mouse-hotkey', (event) => {
+            const act = event.payload;
+            if (act === 'start' || act === 'stop' || act === 'toggleDialogue') {
+              triggerAction(act);
+            }
           });
         }
-        log.info('全局快捷键已注册:', startKey, stopKey);
+
+        log.info('全局快捷键已注册:', startKey, stopKey, toggleDialogueKey);
         setGlobalHotkeyError(null);
       } catch (err) {
         log.error('注册全局快捷键失败:', err);
@@ -1840,11 +1827,13 @@ function App() {
 
     registerKeys();
     return () => {
+      if (unlistenMouse) unlistenMouse();
+      void invoke('set_mouse_hotkeys', { bindings: [] }).catch(() => {});
       getGlobalShortcut()
         .then(({ unregisterAll }) => unregisterAll())
         .catch(() => {});
     };
-  }, [hotkeys?.globalEnabled, hotkeys?.startTasks, hotkeys?.stopTasks]);
+  }, [hotkeys?.globalEnabled, hotkeys?.startTasks, hotkeys?.stopTasks, hotkeys?.toggleDialogue]);
 
   // 监听托盘菜单事件（开始/停止任务）
   useEffect(() => {
@@ -1922,61 +1911,6 @@ function App() {
       }}
     />
   );
-
-  if (currentPage === 'wardrobe') {
-    return (
-      <div className="h-full flex flex-col bg-bg-primary relative">
-        <TitleBar /><WebUIBetaBanner /><ConnectionLostOverlay />
-        <WardrobePage onClose={() => useAppStore.getState().setCurrentPage('main')} />
-        <div className="hidden"><Toolbar showAddPanel={showAddTaskPanel} onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)} /></div>
-        {toaster}
-      </div>
-    );
-  }
-
-  if (currentPage === 'routes') {
-    return (
-      <div className="h-full flex flex-col bg-bg-primary relative">
-        <TitleBar /><WebUIBetaBanner /><ConnectionLostOverlay />
-        <RouteEditorPage onClose={() => useAppStore.getState().setCurrentPage('main')} />
-        <div className="hidden"><Toolbar showAddPanel={showAddTaskPanel} onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)} /></div>
-        {toaster}
-      </div>
-    );
-  }
-
-  if (currentPage === 'resonance') {
-    return (
-      <div className="h-full flex flex-col bg-bg-primary relative">
-        <TitleBar /><WebUIBetaBanner /><ConnectionLostOverlay />
-        <ResonancePage onClose={() => useAppStore.getState().setCurrentPage('main')} />
-        <div className="hidden"><Toolbar showAddPanel={showAddTaskPanel} onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)} /></div>
-        {toaster}
-      </div>
-    );
-  }
-
-  if (currentPage === 'exploration') {
-    return (
-      <div className="h-full flex flex-col bg-bg-primary relative">
-        <TitleBar /><WebUIBetaBanner /><ConnectionLostOverlay />
-        <ExplorationPage onClose={() => useAppStore.getState().setCurrentPage('main')} />
-        <div className="hidden"><Toolbar showAddPanel={showAddTaskPanel} onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)} /></div>
-        {toaster}
-      </div>
-    );
-  }
-
-  if (currentPage === "blessing") {
-    return (
-      <div className="h-full flex flex-col bg-bg-primary relative">
-        <TitleBar /><WebUIBetaBanner /><ConnectionLostOverlay />
-        <BlessingProgressPage onClose={() => useAppStore.getState().setCurrentPage("main")} />
-        <div className="hidden"><Toolbar showAddPanel={showAddTaskPanel} onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)} /></div>
-        {toaster}
-      </div>
-    );
-  }
 
   // 设置页面
   if (currentPage === 'settings') {

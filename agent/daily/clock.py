@@ -96,4 +96,23 @@ def record_module_result(
     keys = sorted(k for k in progress.keys() if isinstance(k, str))
     for stale in keys[:-MAX_RETAINED_DAYS]:
         progress.pop(stale, None)
+
+    # Mirror active game-day progress into top-level `tasks.petit_daily` so the
+    # desktop client's `get_account_state` command surfaces live daily progress.
+    tasks_map = state.setdefault("tasks", {})
+    if not isinstance(tasks_map, dict):
+        tasks_map = {}
+        state["tasks"] = tasks_map
+    tasks_map["petit_daily"] = {
+        "period": target_day,
+        "items": {
+            mid: {
+                "outcome": str(rec.get("status", "")),
+                "confirmed_at": str(rec.get("updated_at", "")),
+                "summary": str(rec.get("summary", "")),
+            }
+            for mid, rec in day_map.items()
+            if isinstance(rec, dict)
+        },
+    }
     save_account_state(state)

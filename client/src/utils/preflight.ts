@@ -1,9 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useAccountStateStore } from '@/stores/accountStateStore';
 import { useAppStore } from '@/stores/appStore';
-import type { Instance, OptionValue } from '@/types/interface';
-import { getBlessingProgress } from '@/utils/blessingProgress';
-import { realmCollectionEnabled } from '@/utils/nikkiOptions';
+import type { Instance } from '@/types/interface';
 import { isTauri } from '@/utils/paths';
 
 export interface PreflightIssue {
@@ -17,14 +14,8 @@ export interface PreflightIssue {
 const enabledTask = (instance: Instance, name: string) =>
   instance.selectedTasks.find((task) => task.taskName === name && task.enabled);
 
-const switchOn = (values: Record<string, OptionValue>, key: string, fallback: boolean) => {
-  const option = values[key];
-  return option?.type === 'switch' ? option.value : fallback;
-};
-
 /**
- * Only the four movement keys must differ. Other actions share keys by default,
- * such as F for both skipping and picking up.
+ * Only the four movement keys must differ. Other actions share keys by default.
  */
 function duplicateMoveKeys(): string[] {
   const state = useAppStore.getState();
@@ -46,22 +37,13 @@ export async function preflightIssues(instance: Instance): Promise<PreflightIssu
   const issues: PreflightIssue[] = [];
   const state = useAppStore.getState();
 
-  const realm = enabledTask(instance, 'realm_challenge');
-  if (realm && realmCollectionEnabled(realm.optionValues)) {
-    if (!getBlessingProgress(useAccountStateStore.getState().data).known) {
-      issues.push({ id: 'collection-filter', title: '第一次全收集前，请清除祝福闪光仓库的筛选',
-        detail: '第一次运行会读取并锁定全部祝福闪光，筛选会让读取不完整。' });
-    }
-    if (switchOn(realm.optionValues, 'CollectionDecompose', true)) {
-      issues.push({ id: 'collection-decompose', once: true, title: '已开启「爆仓时分解重复祝福闪光」',
-        detail: '仓库满时会一键分解未锁定的闪光，每批最多 100 件，且不可恢复。请提前锁定想保留的闪光，并且不要手动解锁已收藏的闪光。不想分解可以在幻境挑战中关闭。' });
-    }
-  }
-
   const duplicates = duplicateMoveKeys();
   if (duplicates.length) {
-    issues.push({ id: 'duplicate-keys', title: '移动方向的按键重复',
-      detail: `${duplicates.join('；')}。四个移动方向需要不同的键，请在「设置 → 任务设置 → 游戏键位」中修改，并和游戏内保持一致。` });
+    issues.push({
+      id: 'duplicate-keys',
+      title: '移动方向的按键重复',
+      detail: `${duplicates.join('；')}。四个移动方向需要不同的键，请在「设置 → 任务设置 → 游戏键位」中修改，并和游戏内保持一致。`,
+    });
   }
 
   const start = enabledTask(instance, '__MXU_PRETASK__start_game');
@@ -70,8 +52,11 @@ export async function preflightIssues(instance: Instance): Promise<PreflightIssu
   if (path && isTauri()) {
     const exists = await invoke<boolean>('local_file_exists', { filename: path }).catch(() => true);
     if (!exists) {
-      issues.push({ id: 'launcher-missing', title: '找不到填写的官方启动器',
-        detail: `「${path}」不存在。可以重新选择 launcher.exe，或清空让软件自动查找。` });
+      issues.push({
+        id: 'launcher-missing',
+        title: '找不到填写的官方启动器',
+        detail: `「${path}」不存在。可以重新选择 launcher.exe，或清空让软件自动查找。`,
+      });
     }
   }
 

@@ -1,0 +1,10 @@
+{
+  "name": "twilight",
+  "label": {"zh-CN": "星夜靛蓝", "zh-TW": "星夜靛藍", "en-US": "Starry Twilight"},
+  "default": "#3e5b96",
+  "hover": "#324a7c",
+  "secondary": "#c88a24",
+  "light": "#e6ecf7",
+  "lightDark": "#222b3e",
+  "dark": {"default": "#9cb5ec", "hover": "#b4c8f2", "secondary": "#f0c869"}
+}

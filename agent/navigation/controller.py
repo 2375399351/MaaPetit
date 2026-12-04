@@ -75,6 +75,8 @@ class ForegroundInput:
         self.user32.MapVirtualKeyW.restype = wintypes.UINT
         self.user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         self.user32.PostMessageW.restype = wintypes.BOOL
+        self.user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        self.user32.GetClientRect.restype = wintypes.BOOL
         self.user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
         self.user32.GetWindowTextLengthW.restype = ctypes.c_int
         self.user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -99,6 +101,12 @@ class ForegroundInput:
         if session is not None:
             session.register(self)
 
+    def window_alive(self):
+        return bool(self.user32.IsWindow(self.hwnd))
+
+    def minimized(self):
+        return bool(self.user32.IsIconic(self.hwnd))
+
     def foreground(self):
         return bool(self.user32.IsWindow(self.hwnd) and self.user32.GetForegroundWindow() == self.hwnd)
 
@@ -118,12 +126,21 @@ class ForegroundInput:
                     raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
                 time.sleep(.05)
 
+    def _wake_background_window(self):
+        """Notify an unfocused Unity window's WndProc without stealing OS focus."""
+        if not self.foreground():
+            # WM_ACTIVATE(WA_ACTIVE=1) + WM_SETFOCUS let Unity's WndProc process
+            # window-scoped key/mouse messages without changing Z-order or OS focus.
+            self.user32.PostMessageW(self.hwnd, 0x0006, 1, 0)
+            self.user32.PostMessageW(self.hwnd, 0x0007, 0, 0)
+
     def click_window_key(self, key, pause, seconds=.05):
         """Post a key pulse to the connected window without global input/focus."""
         if type(key) is not int or not 0 < key < 256 or not .01 <= seconds <= 1:
             raise NavigationError("后台按键参数无效。")
         if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
             return False
+        self._wake_background_window()
         scan = self.user32.MapVirtualKeyW(key, 4)  # MAPVK_VK_TO_VSC_EX
         extended = (scan >> 8) in (0xE0, 0xE1)
         flags = 1 | ((scan & 0xFF) << 16) | (int(extended) << 24)
@@ -139,6 +156,38 @@ class ForegroundInput:
             if self.user32.IsWindow(self.hwnd):
                 if not self.user32.PostMessageW(self.hwnd, up, key, flags | 0xC0000000):
                     raise NavigationError(f"无法释放游戏窗口的后台按键（错误 {ctypes.get_last_error()}）。")
+
+    def click_window_pos(self, x, y, pause, seconds=.05, *, ref_size=(1280, 720)):
+        """Post a window-scoped left click without moving the real cursor or stealing focus."""
+        if not .01 <= seconds <= 1:
+            raise NavigationError("后台点击时长参数无效。")
+        if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
+            return False
+        rect = wintypes.RECT()
+        if not self.user32.GetClientRect(self.hwnd, ctypes.byref(rect)):
+            return False
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+        if width <= 0 or height <= 0:
+            return False
+        ref_w, ref_h = ref_size
+        px = max(0, min(width - 1, int(round(float(x) * width / ref_w))))
+        py = max(0, min(height - 1, int(round(float(y) * height / ref_h))))
+        lparam = ((py & 0xFFFF) << 16) | (px & 0xFFFF)
+        self._wake_background_window()
+        # WM_MOUSEMOVE -> WM_LBUTTONDOWN -> WM_LBUTTONUP (window-only, no focus change).
+        self.user32.PostMessageW(self.hwnd, 0x0200, 0, lparam)
+        if not pause(0.025):
+            return False
+        if not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
+            return False
+        if not self.user32.PostMessageW(self.hwnd, 0x0201, 0x0001, lparam):
+            raise NavigationError(f"无法向游戏窗口发送后台点击（错误 {ctypes.get_last_error()}）。")
+        try:
+            return pause(seconds)
+        finally:
+            if self.user32.IsWindow(self.hwnd):
+                self.user32.PostMessageW(self.hwnd, 0x0202, 0, lparam)
 
     @property
     def generation(self):

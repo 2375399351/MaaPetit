@@ -8,8 +8,24 @@ import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 const SETUP_VERSION = 1;
 
 const TASK_GROUPS = [
-  { id: 'daily', title: '日常一条龙', detail: '启动游戏与《星布谷地》日常一条龙自动化流程',
-    tasks: ['daily_routine'] },
+  {
+    id: 'daily',
+    title: '日常一条龙（T0 + T1）',
+    detail: '每日 06:00 刷新：月卡、活动签到、免费转盘券、守耕稻草人、星订单、格连菜市、星空街市、小街角、飞件箱与络米足迹领奖',
+    tasks: ['daily_routine'],
+  },
+  {
+    id: 'market',
+    title: '格连菜市独立查价',
+    detail: '每日 12:00 / 20:00 菜价刷新后可单独运行，按涨价阈值自动出货',
+    tasks: ['crop_market_check'],
+  },
+  {
+    id: 'fishing',
+    title: '定点自动钓鱼',
+    detail: '面向水面手持鱼竿后自动抛竿、检测咬钩并提竿收线',
+    tasks: ['fishing_spot'],
+  },
 ] as const;
 
 function Toggle({ checked, onChange, title, detail }: {
@@ -31,7 +47,7 @@ export function FirstRunSetup() {
   const panelRef = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState(0);
   const [accepted, setAccepted] = useState(false);
-  const [groups, setGroups] = useState<Record<string, boolean>>({ daily: true });
+  const [groups, setGroups] = useState<Record<string, boolean>>({ daily: true, market: false, fishing: false });
   useModalFocusTrap({ containerRef: panelRef, onEscape: () => {} });
 
   const finish = () => {
@@ -55,7 +71,7 @@ export function FirstRunSetup() {
   </div>;
 
   const goals = <div className="space-y-2">
-    <p className="text-sm text-text-secondary">选择想让 MaaPetit 处理的内容，之后也可以随时调整。</p>
+    <p className="text-sm text-text-secondary">选择想让 MaaPetit 处理的内容，之后也可以随时在任务列表中增减或调整。</p>
     {TASK_GROUPS.map((group) => <Toggle key={group.id} checked={groups[group.id]} title={group.title} detail={group.detail}
       onChange={(value) => setGroups((current) => ({ ...current, [group.id]: value }))} />)}
   </div>;
@@ -63,9 +79,10 @@ export function FirstRunSetup() {
   const preparation = <div className="space-y-3 text-sm leading-6 text-text-secondary">
     <p>开始前请确认：</p>
     <ul className="space-y-2">
-      {['游戏画面为 16:9，推荐 1920×1080 或 1280×720。',
-        '已在「设置 → 任务设置 → 游戏键位」核对按键。',
-        '以管理员权限运行 MaaPetit，以便正常截图与发送键鼠输入。',
+      {['游戏画面保持 16:9（推荐 1920×1080 或 1280×720 窗口/无边框），关闭 HDR 与滤镜覆盖层。',
+        '已在任务选项中核对「手机键 / 地图键 / 背包键 / 交互键」与游戏内一致。',
+        '以管理员权限运行 MaaPetit，以便正常截图与向游戏窗口发送键鼠输入。',
+        '《星布谷地》每日 06:00 刷新日常，格连菜市于每日 12:00 / 20:00 刷新菜价。',
       ].map((item) => <li key={item} className="flex gap-2"><Check className="mt-1 h-4 w-4 shrink-0 text-accent" />{item}</li>)}
     </ul>
   </div>;

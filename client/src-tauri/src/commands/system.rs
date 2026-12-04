@@ -1019,3 +1019,69 @@ pub async fn send_run_webhook(url: String) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[derive(serde::Deserialize)]
+pub struct MouseHotkeyBinding {
+    pub action: String,
+    pub vk: u32,
+}
+
+#[cfg(windows)]
+static MOUSE_HOTKEYS: OnceLock<std::sync::Mutex<Vec<(String, i32)>>> = OnceLock::new();
+#[cfg(windows)]
+static MOUSE_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+unsafe extern "system" {
+    fn GetAsyncKeyState(vkey: i32) -> i16;
+}
+
+/// 注册全局鼠标按键快捷键（仅支持中键 0x04 与侧键 0x05/0x06）。
+#[tauri::command]
+pub fn set_mouse_hotkeys(
+    #[allow(unused_variables)] app: tauri::AppHandle,
+    #[allow(unused_variables)] bindings: Vec<MouseHotkeyBinding>,
+) {
+    #[cfg(windows)]
+    {
+        use tauri::Emitter;
+        let allowed: Vec<(String, i32)> = bindings
+            .into_iter()
+            .filter(|b| matches!(b.vk, 0x04 | 0x05 | 0x06))
+            .map(|b| (b.action, b.vk as i32))
+            .collect();
+        let store = MOUSE_HOTKEYS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+        if let Ok(mut guard) = store.lock() {
+            *guard = allowed;
+        }
+        if !MOUSE_WATCHER_STARTED.swap(true, Ordering::SeqCst) {
+            std::thread::spawn(move || {
+                let mut prev_down = [false; 3];
+                loop {
+                    let snapshot = MOUSE_HOTKEYS
+                        .get()
+                        .and_then(|m| m.lock().ok().map(|g| g.clone()))
+                        .unwrap_or_default();
+                    if snapshot.is_empty() {
+                        prev_down = [false; 3];
+                        std::thread::sleep(Duration::from_millis(250));
+                        continue;
+                    }
+                    let vks = [0x04i32, 0x05i32, 0x06i32];
+                    for (idx, vk) in vks.iter().enumerate() {
+                        let down = unsafe { (GetAsyncKeyState(*vk) as u16) & 0x8000 != 0 };
+                        if down && !prev_down[idx] {
+                            for (action, bound_vk) in &snapshot {
+                                if bound_vk == vk {
+                                    let _ = app.emit("mxu-mouse-hotkey", action.clone());
+                                }
+                            }
+                        }
+                        prev_down[idx] = down;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            });
+        }
+    }
+}

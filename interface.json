@@ -12,7 +12,7 @@
   "mirrorchyan_multiplatform": false,
   "auto_update_ui": true,
   "auto_update_maafw": true,
-  "icon": "{PROJECT_DIR}/resource/icon.png",
+  "icon": "resource/icon.png",
   "agent_OS": [
     "win"
   ],
@@ -43,7 +43,7 @@
       "label": "默认资源（简体中文 16:9）",
       "description": "默认 OCR 与图像模板资源",
       "path": [
-        "{PROJECT_DIR}/resource"
+        "./resource"
       ],
       "controller": [
         "petit_windows"
@@ -54,9 +54,8 @@
     "child_exec": "./python/python.exe",
     "child_args": [
       "-u",
-      "{PROJECT_DIR}/agent/main.py"
-    ],
-    "identifier": "maapetit-agent"
+      "./agent/main.py"
+    ]
   },
   "group": [
     {
@@ -83,6 +82,7 @@
     "options/Runtime.json",
     "tasks/StartGame.json",
     "tasks/Daily.json",
+    "tasks/Exploration.json",
     "tasks/Presets.json"
   ],
   "task": []

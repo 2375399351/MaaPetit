@@ -1,0 +1,20 @@
+{
+  "MaaPetit_Exploration": {
+    "action": "Custom",
+    "custom_action": "maapetit.exploration"
+  },
+  "MaaPetit_Assist_Dialogue": {
+    "action": "Custom",
+    "custom_action": "maapetit.feature_settings",
+    "custom_action_param": {
+      "value": true
+    }
+  },
+  "MaaPetit_Assist_DialogueChoice": {
+    "action": "Custom",
+    "custom_action": "maapetit.feature_settings",
+    "custom_action_param": {
+      "mode": "first"
+    }
+  }
+}
