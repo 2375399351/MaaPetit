@@ -267,12 +267,12 @@ def _ocean_mask(bgr: np.ndarray) -> np.ndarray:
 
 
 def _shoreline_water_metrics(frame: np.ndarray) -> tuple[float, float, float]:
-    """Return `(left_ratio, right_ratio, total_ratio)` of shoreline ocean in the lower screen (`y=360..700`).
+    """Return `(left_ratio, right_ratio, total_ratio)` of shoreline ocean in the lower screen (`y=440..700`).
 
-    Sampling below the horizon avoids night/day blue sky pollution and cleanly separates
-    standing in pier shoreline water (`total >= 0.12`) from dry beach sand (`total ~ 0.01`).
+    Sampling strictly below the horizon (`y >= 440`) eliminates night/day blue sky pollution and
+    cleanly distinguishes left-corner water (`L >> R`), right-corner water (`R >> L`), and dry sand (`total ~ 0.003`).
     """
-    ocean = _ocean_mask(frame[360:700, :])
+    ocean = _ocean_mask(frame[440:700, :])
     left_w = float(np.mean(ocean[:, 20:540]))
     right_w = float(np.mean(ocean[:, 740:1260]))
     total_w = float(np.mean(ocean[:, 20:1260]))
@@ -280,22 +280,26 @@ def _shoreline_water_metrics(frame: np.ndarray) -> tuple[float, float, float]:
 
 
 def _water_side_bias(frame: np.ndarray) -> int:
-    """Return +1 to flank right (water on left), -1 to flank left (water on right), or 0 if inland."""
+    """Return +1 to flank right (water on left), -1 to flank left (water on right), or 0 if ambiguous/inland."""
     left_w, right_w, total_w = _shoreline_water_metrics(frame)
-    if total_w >= 0.12:
-        return 1 if left_w >= right_w else -1
-    if left_w - right_w >= 0.07:
+    if total_w >= 0.10:
+        if left_w - right_w >= 0.04:
+            return 1
+        if right_w - left_w >= 0.04:
+            return -1
+    if left_w - right_w >= 0.06:
         return 1
-    if right_w - left_w >= 0.07:
+    if right_w - left_w >= 0.06:
         return -1
-    # Fallback mid-band ocean check when standing on dry beach looking diagonally at pier/water.
-    ocean_mid = _ocean_mask(frame[240:440, :])
+    # Dry-beach fallback: inspect mid-lower ocean band (ignore frames dominated by blue sky on both sides).
+    ocean_mid = _ocean_mask(frame[280:460, :])
     ml = float(np.mean(ocean_mid[:, 40:540]))
     mr = float(np.mean(ocean_mid[:, 740:1240]))
-    if ml - mr >= 0.10:
-        return 1
-    if mr - ml >= 0.10:
-        return -1
+    if ml < 0.45 and mr < 0.45:
+        if ml - mr >= 0.07:
+            return 1
+        if mr - ml >= 0.07:
+            return -1
     return 0
 
 
@@ -400,17 +404,18 @@ class BeaconNavigator:
         pitch_nudge_dy: int = 0,
         clear_shoreline_water: bool = False,
         max_back_s: float = 0.0,
-    ) -> bool:
+        allow_post_back_reorient: bool = True,
+    ) -> tuple[bool, int]:
         """Back cleanly inland (`S`), then run strictly 90-deg perpendicular (`D`/`A`, no `W`).
 
-        Using pure `S` followed by pure `D`/`A` (instead of a small camera turn + `W`) prevents
-        angling diagonally back into the pier ramp's side curb and reliably carries the character
-        6+ meters across dry sand directly in front of the open wooden ramp mouth.
-        Returns True early if `[F] <target_name>` appears during the maneuver.
+        Re-checks ocean side from the unobstructed dry-beach view *after* backing up `S`,
+        so both left-corner (flank right `D`) and right-corner (flank left `A`) traps pick
+        the true ramp direction accurately.
+        Returns `(arrived, actual_direction)`.
         """
         back_b = Binding("key", VK_S)
-        side_b = Binding("key", VK_D if direction >= 0 else VK_A)
         hard_back_limit = max(back_s, max_back_s) if clear_shoreline_water else back_s
+        actual_dir = 1 if direction >= 0 else -1
 
         adapter.release()
         try:
@@ -420,19 +425,19 @@ class BeaconNavigator:
             dry_since: float | None = None
             while True:
                 if self.runtime.stopped:
-                    return False
+                    return (False, actual_dir)
                 elapsed = wall_time.monotonic() - back_start
                 if elapsed >= hard_back_limit:
                     break
                 frame = self.runtime.capture()
                 if self.detect_target_interact(frame, target_name):
-                    return True
+                    return (True, actual_dir)
                 if clear_shoreline_water:
                     _, _, water_tot = _shoreline_water_metrics(frame)
                     if water_tot < 0.05:
                         if dry_since is None:
                             dry_since = wall_time.monotonic()
-                        elif elapsed >= back_s and wall_time.monotonic() - dry_since >= 0.75:
+                        elif elapsed >= back_s and wall_time.monotonic() - dry_since >= 0.70:
                             break
                     else:
                         dry_since = None
@@ -445,7 +450,17 @@ class BeaconNavigator:
                 relative_camera(self.runtime.controller, 0, pitch_nudge_dy)
                 wall_time.sleep(0.06)
 
-            # 2. Pure 90-deg lateral run (`D` or `A`, ZERO `W`) across dry sand in front of the ramp mouth.
+            # Re-evaluate ocean side from the clear dry-beach vantage point after backing away from the pier wall.
+            if allow_post_back_reorient:
+                post_frame = self.runtime.capture()
+                if self.detect_target_interact(post_frame, target_name):
+                    return (True, actual_dir)
+                post_bias = _water_side_bias(post_frame)
+                if post_bias != 0:
+                    actual_dir = post_bias
+
+            # 2. Pure 90-deg lateral run (`D` for +1 right, `A` for -1 left; ZERO `W`) across dry sand.
+            side_b = Binding("key", VK_D if actual_dir >= 0 else VK_A)
             adapter._down(side_b)
             side_start = wall_time.monotonic()
             prev_side_frame = self.runtime.capture()
@@ -453,10 +468,10 @@ class BeaconNavigator:
             side_stall_ticks = 0
             while wall_time.monotonic() - side_start < side_s:
                 if self.runtime.stopped:
-                    return False
+                    return (False, actual_dir)
                 frame = self.runtime.capture()
                 if self.detect_target_interact(frame, target_name):
-                    return True
+                    return (True, actual_dir)
                 if _has_jump_prompt(frame):
                     self._tap_key(adapter, VK_SPACE)
                 now = wall_time.monotonic()
@@ -473,11 +488,11 @@ class BeaconNavigator:
             adapter._up(side_b)
 
             # 3. Gently turn camera back toward the target so the main loop lines up straight up the ramp.
-            relative_camera(self.runtime.controller, -200 if direction >= 0 else 200, 0)
+            relative_camera(self.runtime.controller, -190 if actual_dir >= 0 else 190, 0)
             wall_time.sleep(0.08)
         finally:
             adapter.release()
-        return False
+        return (False, actual_dir)
 
     def navigate_to(self, target_name: str, *, timeout_s: float = 65.0) -> bool:
         """Steer and sprint toward the active cyan tracking beacon until `[F] <target_name>` appears."""
@@ -502,6 +517,8 @@ class BeaconNavigator:
         free_motion_since: float | None = None
         stall_ticks = 0
         flank_attempts = 0
+        last_flank_dir = 0
+        same_dir_fails = 0
         lost_sweeps = 0
         behind_ticks = 0
         walking_forward = False
@@ -635,8 +652,10 @@ class BeaconNavigator:
                         if motion > 4.5:
                             if free_motion_since is None:
                                 free_motion_since = now
-                            elif now - free_motion_since >= 2.0:
+                            elif now - free_motion_since >= 7.0:
+                                # Only reset unstick memory after genuine sustained progress (not 2s return into same pier).
                                 flank_attempts = 0
+                                same_dir_fails = 0
                         else:
                             free_motion_since = None
 
@@ -651,33 +670,38 @@ class BeaconNavigator:
                         last_jump_at = now
                     elif stall_ticks >= (4 if near_pier else 5):
                         # Persistent blocker:
-                        # - Near the beach pier (`in_pier_water` or `water_bias != 0`): back well onto dry sand
-                        #   and run strictly 90-deg perpendicular (`D`/`A`) past the ramp mouth so we never clip
-                        #   the ramp's side curb again!
-                        # - Inland obstacle (tree/fence): compact back + lateral bypass.
+                        # - Symmetrically supports BOTH left-side (water on left -> D right) and
+                        #   right-side (water on right -> A left) pier corners!
+                        # - Re-checks ocean side after backing out of the clipped pier corner onto dry sand.
+                        # - Guarantees direction flip if the same side fails twice or water bias is ambiguous.
                         flank_attempts += 1
-                        if water_bias != 0:
-                            direction = water_bias if flank_attempts in (1, 2, 4) else -water_bias
+                        force_flip = same_dir_fails >= 2 and last_flank_dir != 0
+                        if force_flip:
+                            direction = -last_flank_dir
+                        elif water_bias != 0:
+                            direction = water_bias
+                        elif last_flank_dir != 0:
+                            direction = -last_flank_dir
                         else:
-                            direction = 1 if flank_attempts % 2 == 1 else -1
+                            direction = 1
 
                         speed_scale = 0.65 if _is_sprinting(frame) else 1.0
                         if in_pier_water:
-                            back_s = (1.85, 2.35, 2.65, 2.80)[min(flank_attempts - 1, 3)] * speed_scale
-                            max_back_s = (3.00, 3.50, 3.80, 4.00)[min(flank_attempts - 1, 3)] * speed_scale
-                            side_s = (2.35, 3.10, 2.75, 3.60)[min(flank_attempts - 1, 3)] * speed_scale
+                            back_s = (1.75, 2.25, 2.50, 2.75)[min(flank_attempts - 1, 3)] * speed_scale
+                            max_back_s = (2.85, 3.35, 3.60, 3.90)[min(flank_attempts - 1, 3)] * speed_scale
+                            side_s = (1.65, 2.35, 1.95, 2.90)[min(flank_attempts - 1, 3)] * speed_scale
                         elif near_pier:
-                            back_s = (1.25, 1.75, 2.15, 2.25)[min(flank_attempts - 1, 3)] * speed_scale
+                            back_s = (1.20, 1.70, 2.00, 2.20)[min(flank_attempts - 1, 3)] * speed_scale
                             max_back_s = back_s
-                            side_s = (2.15, 2.95, 2.60, 3.50)[min(flank_attempts - 1, 3)] * speed_scale
+                            side_s = (1.55, 2.25, 1.90, 2.80)[min(flank_attempts - 1, 3)] * speed_scale
                         else:
                             back_s = (0.70, 1.05, 1.30, 1.15)[min(flank_attempts - 1, 3)] * speed_scale
                             max_back_s = back_s
-                            side_s = (1.35, 2.00, 1.80, 2.45)[min(flank_attempts - 1, 3)] * speed_scale
+                            side_s = (1.25, 1.85, 1.65, 2.35)[min(flank_attempts - 1, 3)] * speed_scale
 
                         pitch_nudge = -45 * pitch_sign if by < 150 else 0
                         walking_forward = False
-                        if self._flank_unstick(
+                        arrived, used_dir = self._flank_unstick(
                             adapter,
                             direction,
                             back_s,
@@ -686,8 +710,15 @@ class BeaconNavigator:
                             pitch_nudge_dy=pitch_nudge,
                             clear_shoreline_water=in_pier_water,
                             max_back_s=max_back_s,
-                        ):
+                            allow_post_back_reorient=not force_flip,
+                        )
+                        if arrived:
                             return True
+                        if used_dir == last_flank_dir:
+                            same_dir_fails += 1
+                        else:
+                            last_flank_dir = used_dir
+                            same_dir_fails = 1
                         last_unstick_at = wall_time.monotonic()
                         stall_ticks = 0
                         prev_motion_frame = None
