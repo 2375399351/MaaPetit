@@ -631,8 +631,9 @@ class CoastalFishingAction(CustomAction):
                                 continue
                             best_fish = verified_fish
 
+                            gold_tag = "金边高品质" if best_fish.is_gold else ""
                             runtime.log(
-                                f"多视角确认鱼影（位置 {int(best_fish.cx)},{int(best_fish.cy)}，面积 {best_fish.area_px}），开始闭环瞄准抛竿。",
+                                f"多视角确认{gold_tag}鱼影（位置 {int(best_fish.cx)},{int(best_fish.cy)}，面积 {best_fish.area_px}），开始闭环瞄准抛竿。",
                                 detail=True,
                             )
                             aim_res = aim_and_cast_reticle(

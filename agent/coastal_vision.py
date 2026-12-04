@@ -87,6 +87,7 @@ class FishShadow:
     peak_contrast: float
     box: tuple[int, int, int, int]
     dist_to_player: float
+    is_gold: bool = False
 
 
 @dataclass(frozen=True)
@@ -419,6 +420,87 @@ def detect_fish_shadows(
                 dist_to_player=dist,
             )
         )
+
+    # Secondary branch: gold-rimmed high-quality fish silhouettes inside cool deep ocean.
+    # Open ocean has B > G >> R (r - b << 0), while a golden/amber rim creates a compact
+    # saturated warm-yellow contour (H in [10, 42], R > B + 20, G > B + 10) surrounded by cool water.
+    search_gold = (dist_from_shore >= 10.0) & (dist_from_sand >= 50.0) & (hud == 0)
+    search_gold[:105, :] = False
+    if max_y < h:
+        search_gold[max_y:, :] = False
+    rb_diff = r - b
+    gold_px = (
+        search_gold
+        & (hh >= 10.0)
+        & (hh <= 42.0)
+        & (ss >= 75.0)
+        & (vv >= np.maximum(bg_v + 12.0, 95.0))
+        & (rb_diff >= 20.0)
+        & ((g - b) >= 10.0)
+    ).astype(np.uint8) * 255
+
+    if int(np.count_nonzero(gold_px)) >= 36:
+        gold_grouped = cv2.dilate(
+            gold_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
+        )
+        g_num, g_labels, g_stats, _ = cv2.connectedComponentsWithStats(gold_grouped)
+        for lbl in range(1, g_num):
+            x, y, bw, bh, _ = g_stats[lbl]
+            if max(bw, bh) > 210:
+                continue
+            sub_lbl = g_labels[y : y + bh, x : x + bw] == lbl
+            sub_raw = (gold_px[y : y + bh, x : x + bw] > 0) & sub_lbl
+            raw_px = int(np.sum(sub_raw))
+            if raw_px < 36 or raw_px > 4500:
+                continue
+            ys, xs = np.nonzero(sub_raw)
+            cx = x + float(np.mean(xs))
+            cy = y + float(np.mean(ys))
+            peak_gold = float(np.percentile(rb_diff[y + ys, x + xs], 90))
+            if peak_gold < 35.0:
+                continue
+            pad_r = max(30, int(max(bw, bh) * 0.58) + 14)
+            rxs = np.clip(np.round(cx + pad_r * ring_cos).astype(int), 0, w - 1)
+            rys = np.clip(np.round(cy + pad_r * ring_sin).astype(int), 0, h - 1)
+            if float(np.mean(ocean[rys, rxs] > 0)) < 0.65:
+                continue
+            # Ensure the surrounding ring is genuinely cool blue/cyan water, not warm sunset shore/sand.
+            if float(np.mean(rb_diff[rys, rxs])) > -18.0:
+                continue
+
+            # Merge with an overlapping dark-body fish shadow if both interior and gold rim matched.
+            merged = False
+            for idx, existing in enumerate(candidates):
+                if float(np.hypot(existing.cx - cx, existing.cy - cy)) <= 45.0:
+                    ex0, ey0, ebw, ebh = existing.box
+                    nx0 = min(ex0, int(x))
+                    ny0 = min(ey0, int(y))
+                    nx1 = max(ex0 + ebw, int(x + bw))
+                    ny1 = max(ey0 + ebh, int(y + bh))
+                    candidates[idx] = FishShadow(
+                        cx=existing.cx,
+                        cy=existing.cy,
+                        area_px=existing.area_px + raw_px,
+                        peak_contrast=max(existing.peak_contrast, peak_gold),
+                        box=(nx0, ny0, nx1 - nx0, ny1 - ny0),
+                        dist_to_player=existing.dist_to_player,
+                        is_gold=True,
+                    )
+                    merged = True
+                    break
+            if not merged:
+                dist = float(np.hypot(cx - px0, cy - py0))
+                candidates.append(
+                    FishShadow(
+                        cx=cx,
+                        cy=cy,
+                        area_px=raw_px,
+                        peak_contrast=peak_gold,
+                        box=(int(x), int(y), int(bw), int(bh)),
+                        dist_to_player=dist,
+                        is_gold=True,
+                    )
+                )
 
     # Prefer closer, well-positioned targets within castable range.
     candidates.sort(key=lambda c: c.dist_to_player - min(c.area_px, 1800) * 0.04)
