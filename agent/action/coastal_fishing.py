@@ -740,22 +740,29 @@ class CoastalFishingAction(CustomAction):
 
                 # 8. Dual-timescale stall detection:
                 #    - Short-term (0.40s) dry-shore diff catches dead stops quickly.
-                #    - Long-baseline (1.80s) anchor patch match catches boulder/pier traps
+                #    - Long-baseline (1.15s) anchor patch match catches boulder/pier traps
                 #      even when surf waves make the camera wiggle left/right.
+                #    - Only a clean long-baseline forward-progress check clears `sidestep_tried`,
+                #      so camera wiggle can never reset the stall counter into repeated sidesteps.
                 trigger_turnaround = False
                 if anchor_frame is None:
                     anchor_frame = frame
                     anchor_at = now
-                elif now - anchor_at >= 1.80:
+                elif now - anchor_at >= 1.15:
                     still_same, anc_score, anc_dy = anchor_still_stuck(anchor_frame, frame, ocean_side)
                     anchor_frame = frame
                     anchor_at = now
                     if still_same:
                         runtime.log(
-                            f"长周期画面锚点未前进（相似度 {anc_score:.2f}, 纵向位移 {anc_dy}px），判定受阻。",
+                            f"画面锚点未前进（相似度 {anc_score:.2f}, 纵向位移 {anc_dy}px），判定受阻。",
                             detail=True,
                         )
-                        stall_ticks = max(stall_ticks + 2, 2 if not sidestep_tried else 4)
+                        stall_ticks = 4 if sidestep_tried else max(stall_ticks + 2, 2)
+                        free_walk_ticks = 0
+                    else:
+                        # Confirmed real forward movement over 1.15s -> clear stall memory cleanly.
+                        stall_ticks = 0
+                        sidestep_tried = False
                         free_walk_ticks = 0
 
                 if prev_motion_frame is None:
@@ -774,12 +781,9 @@ class CoastalFishingAction(CustomAction):
                         stall_ticks += 1
                         free_walk_ticks = 0
                     else:
-                        if stall_ticks < 2:
+                        if not sidestep_tried and stall_ticks < 2:
                             stall_ticks = 0
                         free_walk_ticks += 1
-                        if free_walk_ticks >= 5:
-                            sidestep_tried = False
-                            stall_ticks = 0
 
                 if stall_ticks == 2 and not sidestep_tried:
                     # Minor obstacle / pebble: try one short inland sidestep + hop.

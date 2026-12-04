@@ -472,7 +472,7 @@ def anchor_still_stuck(
     _, mv, _, ml = cv2.minMaxLoc(res)
     score = float(mv)
     dy_1280 = ((sy0 + int(ml[1])) - ty0) * 2
-    stuck = score >= 0.76 and abs(dy_1280) <= 28
+    stuck = score >= 0.79 and abs(dy_1280) <= 22
     return (stuck, score, dy_1280)
 
 
