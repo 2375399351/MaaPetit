@@ -1,0 +1,91 @@
+{
+  "option": {
+    "Mail_DeleteRead": {
+      "type": "select",
+      "label": "领完后删除已读飞件",
+      "description": "默认仅点击「领取全部」保留记录；开启后会在领完后顺带点击「删除已读」。",
+      "default_case": "keep",
+      "cases": [
+        {
+          "name": "keep",
+          "label": "保留已读飞件（推荐）",
+          "pipeline_override": {
+            "MaaPetit_ClaimMail": {
+              "custom_action_param": {
+                "delete_read_mail": false
+              }
+            }
+          }
+        },
+        {
+          "name": "delete",
+          "label": "领完后删除已读",
+          "pipeline_override": {
+            "MaaPetit_ClaimMail": {
+              "custom_action_param": {
+                "delete_read_mail": true
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "task": [
+    {
+      "name": "claim_mail",
+      "label": "领取飞件箱",
+      "description": "通过手机底部栏打开飞件箱，自动切换「日常飞件」与「系统飞件」并点击「领取全部」（支持可选清理已读）。",
+      "group": [
+        "routine"
+      ],
+      "default_check": true,
+      "entry": "MaaPetit_ClaimMail",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "Mail_DeleteRead"
+      ]
+    },
+    {
+      "name": "claim_events",
+      "label": "活动中心签到与领奖",
+      "description": "通过手机打开活动中心，自动处理「树下七日七盏茶」签到并安全领取其他带红点活动页的可领奖励（绝不点击购买或前往）。",
+      "group": [
+        "routine"
+      ],
+      "default_check": true,
+      "entry": "MaaPetit_ClaimEvents",
+      "controller": [
+        "petit_windows"
+      ]
+    },
+    {
+      "name": "claim_footprints",
+      "label": "领取足迹手册",
+      "description": "按 L（或从手机打开络米足迹）进入足迹手册，优先通过右下角橙色礼盒跳转按钮直达可领取页面，依次领完所有已达成的足迹奖励。",
+      "group": [
+        "routine"
+      ],
+      "default_check": true,
+      "entry": "MaaPetit_ClaimFootprints",
+      "controller": [
+        "petit_windows"
+      ]
+    },
+    {
+      "name": "claim_bazaar_daily",
+      "label": "星空街市 · 每日交游领奖",
+      "description": "在星空街市打开「街市导览」后运行，自动点击「每日交游」下所有可领取的街乐果冻奖励。",
+      "group": [
+        "routine"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_ClaimBazaarDaily",
+      "controller": [
+        "petit_windows"
+      ]
+    }
+  ]
+}

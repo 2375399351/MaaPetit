@@ -59,9 +59,15 @@
   },
   "group": [
     {
+      "name": "routine",
+      "label": "日常领取",
+      "description": "按模块拆分的独立日常签到与领奖任务",
+      "icon": "Gift"
+    },
+    {
       "name": "periodic",
-      "label": "钓鱼与辅助",
-      "description": "定点自动钓鱼等实机辅助任务",
+      "label": "钓鱼与工具",
+      "description": "定点自动钓鱼、关闭游戏等独立辅助任务",
       "icon": "Compass"
     },
     {
@@ -81,6 +87,7 @@
     "options/GameKeys.json",
     "options/Runtime.json",
     "tasks/StartGame.json",
+    "tasks/Routine.json",
     "tasks/Fishing.json",
     "tasks/CloseGame.json",
     "tasks/Daily.json",

@@ -1,6 +1,30 @@
 {
   "preset": [
     {
+      "name": "DailyClaims",
+      "label": "日常领奖",
+      "description": "拆分的独立日常任务：领取飞件箱、活动中心签到与领奖（可按需勾选关闭游戏）。",
+      "icon": "Gift",
+      "task": [
+        {
+          "name": "claim_mail",
+          "enabled": true
+        },
+        {
+          "name": "claim_events",
+          "enabled": true
+        },
+        {
+          "name": "claim_footprints",
+          "enabled": true
+        },
+        {
+          "name": "close_game",
+          "enabled": false
+        }
+      ]
+    },
+    {
       "name": "Fishing",
       "label": "定点自动钓鱼",
       "description": "面向水面手持鱼竿即可开始自动钓鱼。",

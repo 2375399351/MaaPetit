@@ -136,6 +136,36 @@
     },
     "timeout": 120000
   },
+  "MaaPetit_ClaimMail": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.claim_mail",
+    "custom_action_param": {
+      "delete_read_mail": false
+    },
+    "timeout": 90000
+  },
+  "MaaPetit_ClaimEvents": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.claim_events",
+    "custom_action_param": {},
+    "timeout": 120000
+  },
+  "MaaPetit_ClaimFootprints": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.claim_footprints",
+    "custom_action_param": {},
+    "timeout": 120000
+  },
+  "MaaPetit_ClaimBazaarDaily": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.claim_bazaar_daily",
+    "custom_action_param": {},
+    "timeout": 90000
+  },
   "MaaPetit_Fishing": {
     "recognition": "DirectHit",
     "action": "Custom",
