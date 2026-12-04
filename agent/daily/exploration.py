@@ -474,13 +474,32 @@ class Exploration(Runtime):
             return bool(self.controller.post_click(cx, cy).wait().succeeded)
         return adapter.click_window_pos(cx, cy, self._assist_pause, seconds=0.05)
 
-    def _trigger_pickup(self, adapter: ForegroundInput, foreground: bool) -> bool:
-        if not foreground:
-            return False
+    def _trigger_pickup(
+        self,
+        adapter: ForegroundInput,
+        foreground: bool,
+        *,
+        box: tuple[int, int, int, int] | None = None,
+        prefer_bg_click: bool = False,
+    ) -> bool:
         binding = self.game_keys.get("interact")
-        if binding.kind == "mouse":
-            return adapter.click_mouse(binding.code, seconds=0.04)
-        return bool(self.controller.post_click_key(binding.code).wait().succeeded)
+        if foreground:
+            if binding.kind == "mouse":
+                return adapter.click_mouse(binding.code, seconds=0.04)
+            return bool(self.controller.post_click_key(binding.code).wait().succeeded)
+        if prefer_bg_click and box is not None:
+            x, y, w, h = box
+            cx = max(0, min(1279, x + w // 2))
+            cy = max(0, min(719, y + h // 2))
+            return adapter.click_window_pos(cx, cy, self._assist_pause, seconds=0.05)
+        if binding.kind == "key":
+            return adapter.click_window_key(binding.code, self._assist_pause, seconds=0.06)
+        if box is not None:
+            x, y, w, h = box
+            cx = max(0, min(1279, x + w // 2))
+            cy = max(0, min(719, y + h // 2))
+            return adapter.click_window_pos(cx, cy, self._assist_pause, seconds=0.05)
+        return False
 
     def _run_auto_reel(self, adapter: ForegroundInput, vision) -> tuple[str, int]:
         """Hold Left Mouse to reel a hooked fish, releasing whenever the red tension line appears."""
@@ -608,11 +627,13 @@ class Exploration(Runtime):
         bg_key_stall_count = 0
         bg_key_last_sig: np.ndarray | None = None
         bg_use_click_fallback = False
+        bg_pickup_stall_count = 0
 
         def _loop() -> bool:
             nonlocal advances, pickups, reels, last_dialogue_seen_at
             nonlocal last_teardrop_sig, typing_acted_sig
             nonlocal bg_key_stall_count, bg_key_last_sig, bg_use_click_fallback
+            nonlocal bg_pickup_stall_count
             while not self.stopped:
                 if not adapter.window_alive():
                     raise GameWindowClosed("连接的游戏窗口已经关闭。")
@@ -627,7 +648,7 @@ class Exploration(Runtime):
                         self.FOREGROUND_INTERVAL if foreground else self.BACKGROUND_INTERVAL
                     )
                 if pickup_on:
-                    schedule.intervals["pickup"] = self.PICKUP_INTERVAL if foreground else 0.50
+                    schedule.intervals["pickup"] = self.PICKUP_INTERVAL if foreground else 0.30
                 if fishing_on:
                     schedule.intervals["fishing"] = self.FISHING_INTERVAL if foreground else 0.50
 
@@ -751,18 +772,31 @@ class Exploration(Runtime):
 
                 if "pickup" in due:
                     pickup_acted = False
-                    # Guard: only pick up in foreground, never during or right after a dialogue bubble.
+                    # Guard: never trigger pickup during or right after a dialogue bubble.
                     now_p = wall_time.monotonic()
                     in_dialogue_guard = dialogue_active_now or (now_p - last_dialogue_seen_at) < 0.55
-                    if not in_dialogue_guard and adapter.foreground() and not self.stopped:
+                    if not in_dialogue_guard and frame is not None and adapter.window_alive() and not self.stopped:
                         # If dialogue_on is disabled, still double-check no dialogue bubble is open.
                         if not dialogue_on and self._detector.ready and self._detector.detect(frame) is not None:
                             last_dialogue_seen_at = now_p
                         else:
                             p_hit = self._pickup.detect(frame, runtime=self)
-                            if p_hit is not None and adapter.foreground() and not self.stopped:
-                                pickup_acted = self._trigger_pickup(adapter, True)
+                            if p_hit is None:
+                                bg_pickup_stall_count = 0
+                            elif adapter.window_alive() and not self.stopped:
+                                is_fg = adapter.foreground()
+                                use_click = (not is_fg) and bg_pickup_stall_count >= 2
+                                pickup_acted = self._trigger_pickup(
+                                    adapter,
+                                    is_fg,
+                                    box=p_hit.box,
+                                    prefer_bg_click=use_click,
+                                )
                                 if pickup_acted:
+                                    if not is_fg:
+                                        bg_pickup_stall_count += 1
+                                    else:
+                                        bg_pickup_stall_count = 0
                                     pickups += 1
                                     if pickups == 1 or pickups % 20 == 0:
                                         self.log(
