@@ -168,12 +168,8 @@ def _ensure_phone_open(runtime: Runtime) -> bool:
         if _is_phone_open(runtime, frame):
             return True
         if _is_main_hud(runtime, frame):
-            # In background mode (or if Esc didn't open it on attempt 0), click the top-left [Esc] phone button
-            # using borrowed-cursor touch so it works even when Unity ignores background WM_KEYDOWN(Esc).
-            if attempt == 0 and not runtime._use_background_input():
-                runtime.press_key(27, post_delay=0.8)
-            else:
-                runtime.click(HUD_PHONE_BTN_PT[0], HUD_PHONE_BTN_PT[1], post_delay=0.85)
+            # 3D main HUD locks the cursor (`Alt 显示鼠标`), so always try Esc first.
+            runtime.press_key(27, post_delay=0.8)
             continue
         # Some other sub-page is open: close via top-right X or Esc.
         close_tpl = _load_bgr("ui/close_x.png")
