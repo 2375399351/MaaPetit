@@ -23,6 +23,7 @@ from client_config import parse_custom_param
 from daily.exploration import DialogueDetector
 from daily.runtime import Runtime
 from fishing_vision import FishingVision, set_left_hold as _set_left_hold
+from food_vision import FoodVision, VK_Z
 from registration import agent_action
 from task_control import task_time
 
@@ -46,16 +47,22 @@ class FishingAction(CustomAction):
         cast_hold = max(0.08, min(1.5, float(params.get("cast_hold", 0.35))))
         bite_timeout = max(8.0, min(40.0, float(params.get("bite_timeout", 18.0))))
         reel_timeout = max(15.0, min(60.0, float(params.get("reel_timeout", 45.0))))
+        auto_eat = bool(params.get("auto_eat", True))
+        food_vision = FoodVision() if auto_eat else None
 
         if not vision.bite_ready:
             runtime.log("缺少咬钩图标模板 resource/image/fishing/bite_icon.png，无法启动自动钓鱼。")
             return False
 
+        eat_note = " + 零饥饿自动吃食物" if (food_vision is not None and food_vision.ready) else ""
         runtime.log(
-            f"开始定点自动钓鱼（计划 {max_casts} 竿，抛竿蓄力 {cast_hold:.2f}s，咬钩图标 + 红线防断线模式）……"
+            f"开始定点自动钓鱼（计划 {max_casts} 竿，抛竿蓄力 {cast_hold:.2f}s，咬钩图标 + 红线防断线{eat_note}）……"
         )
         casts = 0
         catches = 0
+        eats = 0
+        eat_empty_logged = False
+        eat_stalled = 0
 
         try:
             for idx in range(1, max_casts + 1):
@@ -72,6 +79,28 @@ class FishingAction(CustomAction):
                 if detector.detect(pre_frame) is not None:
                     runtime.press_key("skip", post_delay=0.5)
                     pre_frame = runtime.capture()
+
+                # Auto-eat before casting if hunger is 0 and a quick-eat food item is configured on [Z].
+                if food_vision is not None and food_vision.ready and eat_stalled < 2:
+                    food_st = food_vision.inspect(pre_frame)
+                    if food_st.should_eat:
+                        runtime.press_key(VK_Z, post_delay=1.45)
+                        after_eat = runtime.capture()
+                        if food_vision.inspect(after_eat).should_eat:
+                            eat_stalled += 1
+                            if eat_stalled >= 2:
+                                runtime.log("连续 2 次按 Z 后饥饿值仍为 0，本轮暂不再重复尝试吃食物。", detail=True)
+                        else:
+                            eat_stalled = 0
+                            eats += 1
+                            runtime.log(f"检测到饥饿值为 0，已自动按 Z 吃食物（累计 {eats} 次）。", detail=True)
+                        pre_frame = after_eat
+                    elif food_st.hud_visible and food_st.hunger_zero and not food_st.food_configured:
+                        if not eat_empty_logged:
+                            eat_empty_logged = True
+                            runtime.log("检测到饥饿值为 0，但快捷栏未配置食物，已跳过按 Z。", detail=True)
+                    else:
+                        eat_stalled = 0
 
                 # ── Stage 1: Cast (or resume if already cast manually) ──────────────
                 already_cast = vision.tool_tab_ready and not vision.is_tool_visible(pre_frame, runtime, allow_ocr=True)

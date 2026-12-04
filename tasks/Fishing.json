@@ -93,6 +93,36 @@
         }
       ]
     },
+    "Fishing_AutoEat": {
+      "type": "switch",
+      "label": "饥饿值为 0 时自动吃食物",
+      "description": "每竿抛竿前检测右下角饥饿值，为 0 且已配置快捷食物时自动按 Z 进食；未配置食物时自动跳过。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "MaaPetit_Fishing": {
+              "custom_action_param": {
+                "auto_eat": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaPetit_Fishing": {
+              "custom_action_param": {
+                "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Inspect_Tag": {
       "type": "input",
       "label": "采样标签",
@@ -128,7 +158,8 @@
       ],
       "option": [
         "Fishing_MaxCasts",
-        "Fishing_CastHold"
+        "Fishing_CastHold",
+        "Fishing_AutoEat"
       ]
     },
     {
