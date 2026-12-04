@@ -323,19 +323,37 @@ def _scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:
     return float(sum(scores) / len(scores)) if scores else 99.0
 
 
-def _compute_pitch_dy(by: int, err_x: float, pitch_sign: int) -> int:
-    """Closed-loop vertical pitch adjustment keeping the beacon in a comfortable horizon band.
+def _sky_band_ratios(frame: np.ndarray) -> tuple[float, float]:
+    """Return `(sky_top, sky_mid)` ratios across `y=60..200` and `y=200..380` (day & night sky)."""
+    hsv = cv2.cvtColor(frame[60:380, 120:1160], cv2.COLOR_BGR2HSV)
+    sky = (
+        ((hsv[:, :, 0] >= 94) & (hsv[:, :, 0] <= 116) & (hsv[:, :, 1] >= 40) & (hsv[:, :, 2] >= 165))
+        | ((hsv[:, :, 0] >= 100) & (hsv[:, :, 0] <= 125) & (hsv[:, :, 1] >= 105) & (hsv[:, :, 2] >= 55))
+    )
+    return (float(np.mean(sky[:140, :])), float(np.mean(sky[140:, :])))
 
+
+def _compute_pitch_dy(frame: np.ndarray, by: int, err_x: float, pitch_sign: int) -> int:
+    """Closed-loop vertical pitch adjustment anchored to BOTH the beacon and sky horizon.
+
+    Prevents tilting upward into the sky when standing directly below an elevated NPC
+    (e.g. 1m under 艾莎莎尼 at the foot of the pier) where `by` stays high even at level pitch.
     Standard non-inverted third-person PC camera (`pitch_sign = +1`):
     - `dy < 0` (mouse up) tilts camera UP toward horizon -> beacon moves DOWN (`by` increases).
     - `dy > 0` (mouse down) tilts camera DOWN toward ground -> beacon moves UP (`by` decreases).
     """
-    if by < BEACON_PITCH_MIN_Y:
-        step = int(max(18, min(95, (BEACON_PITCH_TARGET_Y - by) * 0.44)))
+    sky_top, sky_mid = _sky_band_ratios(frame)
+    # 1. Hard sky-gazing guard: if sky fills the middle band, always pitch back DOWN to see ground/pier/water.
+    if sky_mid >= 0.48:
+        step = int(max(32, min(85, (sky_mid - 0.30) * 140.0)))
+        return step * pitch_sign
+    # 2. Only pitch UP if the camera is genuinely pitched down toward the floor (very little sky in top band).
+    if by < BEACON_PITCH_MIN_Y and sky_top < 0.28 and sky_mid < 0.15:
+        step = int(max(18, min(85, (BEACON_PITCH_TARGET_Y - by) * 0.42)))
         return -step * pitch_sign
-    # Only pitch down when target is roughly ahead; side/rear beacons naturally sit lower on the HUD ellipse.
-    if BEACON_PITCH_MAX_Y < by <= BEACON_BEHIND_Y and abs(err_x) <= 210:
-        step = int(max(18, min(95, (by - BEACON_PITCH_TARGET_Y) * 0.42)))
+    # 3. Pitch DOWN if beacon is low ahead while plenty of sky is visible above.
+    if BEACON_PITCH_MAX_Y < by <= BEACON_BEHIND_Y and abs(err_x) <= 210 and sky_top >= 0.35:
+        step = int(max(18, min(85, (by - BEACON_PITCH_TARGET_Y) * 0.40)))
         return step * pitch_sign
     return 0
 
@@ -596,7 +614,7 @@ class BeaconNavigator:
                         dx = int(max(-360, min(360, err_x * 0.45)))
                         if abs(dx) < 90:
                             dx = 120 if err_x >= 0 else -120
-                        dy = _compute_pitch_dy(by, err_x, pitch_sign)
+                        dy = _compute_pitch_dy(frame, by, err_x, pitch_sign)
                     relative_camera(self.runtime.controller, dx, dy)
                     last_err_x = err_x
                     prev_motion_frame = None
@@ -612,7 +630,7 @@ class BeaconNavigator:
                     cand_dx = int(max(-190, min(190, err_x * gain)))
                     if abs(cand_dx) >= 12:
                         dx = cand_dx
-                dy = _compute_pitch_dy(by, err_x, pitch_sign)
+                dy = _compute_pitch_dy(frame, by, err_x, pitch_sign)
                 if dx != 0 or dy != 0:
                     relative_camera(self.runtime.controller, dx, dy)
                     if abs(dy) >= 24 and abs(dx) <= 90 and 115 <= by <= 510:
@@ -699,7 +717,13 @@ class BeaconNavigator:
                             max_back_s = back_s
                             side_s = (1.25, 1.85, 1.65, 2.35)[min(flank_attempts - 1, 3)] * speed_scale
 
-                        pitch_nudge = -45 * pitch_sign if by < 150 else 0
+                        sky_top, sky_mid = _sky_band_ratios(frame)
+                        if sky_mid >= 0.42:
+                            pitch_nudge = 85 * pitch_sign
+                        elif by < 140 and sky_top < 0.25 and sky_mid < 0.15:
+                            pitch_nudge = -45 * pitch_sign
+                        else:
+                            pitch_nudge = 0
                         walking_forward = False
                         arrived, used_dir = self._flank_unstick(
                             adapter,
