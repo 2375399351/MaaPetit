@@ -1841,6 +1841,13 @@ export const useAppStore = create<AppState>()(
       set((state) => ({
         mirrorChyanSettings: { ...state.mirrorChyanSettings, channel },
       })),
+    setMirrorChyanCustomMirrors: (customMirrors) =>
+      set((state) => ({
+        mirrorChyanSettings: {
+          ...state.mirrorChyanSettings,
+          customMirrors: customMirrors.length > 0 ? customMirrors : undefined,
+        },
+      })),
 
     // 代理设置
     proxySettings: undefined,

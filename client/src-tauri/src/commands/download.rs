@@ -67,6 +67,7 @@ pub async fn get_github_releases(
     repo: String,
     github_pat: Option<String>,
     proxy_url: Option<String>,
+    custom_mirrors: Option<Vec<String>>,
 ) -> Result<Vec<GitHubRelease>, String> {
     let url = format!(
         "https://api.github.com/repos/{}/{}/releases?per_page=100",
@@ -76,7 +77,10 @@ pub async fn get_github_releases(
     let official_repository = format!("{owner}/{repo}") == update_mirrors::CONFIG.repository;
     let mut sources = vec![url.clone()];
     if official_repository {
-        sources.extend(update_mirrors::metadata_mirrors(&url));
+        sources.extend(update_mirrors::metadata_mirrors(
+            &url,
+            custom_mirrors.as_deref(),
+        ));
     }
     let mut errors = Vec::new();
     for (index, source) in sources.iter().enumerate() {
@@ -185,8 +189,9 @@ pub async fn get_github_release_by_version(
     target_version: String,
     github_pat: Option<String>,
     proxy_url: Option<String>,
+    custom_mirrors: Option<Vec<String>>,
 ) -> Result<Option<GitHubRelease>, String> {
-    let releases = get_github_releases(owner, repo, github_pat, proxy_url).await?;
+    let releases = get_github_releases(owner, repo, github_pat, proxy_url, custom_mirrors).await?;
     let normalize = |v: &str| {
         v.trim_start_matches(|c| c == 'v' || c == 'V')
             .to_lowercase()
@@ -222,6 +227,7 @@ pub async fn download_file(
     total_size: Option<u64>,
     proxy_url: Option<String>,
     expected_sha256: Option<String>,
+    custom_mirrors: Option<Vec<String>>,
 ) -> Result<DownloadResult, String> {
     let session_id = CURRENT_DOWNLOAD_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
     DOWNLOAD_CANCELLED.store(false, Ordering::SeqCst);
@@ -240,7 +246,13 @@ pub async fn download_file(
     let mut expected = update_mirrors::integrity(&url).or(supplied_integrity);
     if official_asset.is_some() && expected.is_none() {
         let (owner, repo) = update_mirrors::CONFIG.repository.split_once('/').unwrap();
-        let lookup = get_github_releases(owner.into(), repo.into(), None, proxy_url.clone());
+        let lookup = get_github_releases(
+            owner.into(),
+            repo.into(),
+            None,
+            proxy_url.clone(),
+            custom_mirrors.clone(),
+        );
         tokio::select! {
             _ = download_cancelled(session_id) => return Err("下载已取消".into()),
             _ = lookup => {}
@@ -248,9 +260,12 @@ pub async fn download_file(
         expected = update_mirrors::integrity(&url);
     }
     let mut sources = vec![url.clone()];
-    // Public mirrors require a published SHA-256; never install unchecked mirror data.
+    // Public/custom mirrors require a published SHA-256; never install unchecked mirror data.
     if expected.is_some() {
-        sources.extend(update_mirrors::download_mirrors(&url));
+        sources.extend(update_mirrors::download_mirrors(
+            &url,
+            custom_mirrors.as_deref(),
+        ));
     }
     let mut candidates: Vec<_> = sources
         .into_iter()
@@ -275,7 +290,13 @@ pub async fn download_file(
         );
         tokio::select! {
             _ = download_cancelled(session_id) => return Err("下载已取消".into()),
-            _ = rank_download_sources(&mut candidates, &url, proxy_url.as_deref(), expected.as_ref().unwrap().size) => {}
+            _ = rank_download_sources(
+                &mut candidates,
+                &url,
+                proxy_url.as_deref(),
+                expected.as_ref().unwrap().size,
+                update_mirrors::proxy_probe_count(custom_mirrors.as_deref()),
+            ) => {}
         }
     }
     let mut errors = Vec::new();
@@ -343,9 +364,9 @@ async fn rank_download_sources(
     original: &str,
     proxy: Option<&str>,
     size: u64,
+    probe_count: usize,
 ) {
-    let count = 1 + update_mirrors::CONFIG.github_proxies.len();
-    let count = count.min(sources.len());
+    let count = probe_count.min(sources.len());
     let speeds = futures_util::future::join_all(sources[..count].iter().map(|source| {
         probe_download_speed(
             &source.url,

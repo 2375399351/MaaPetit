@@ -156,6 +156,7 @@ export async function downloadWithProxy(
     totalSize?: number;
     sha256?: string;
     proxyUrl?: string | null;
+    customMirrors?: string[] | null;
   },
 ): Promise<DownloadResult> {
   const hasProxy = options?.proxyUrl && options.proxyUrl.trim() !== '';
@@ -176,5 +177,6 @@ export async function downloadWithProxy(
     totalSize: options?.totalSize || null,
     expectedSha256: options?.sha256 || null,
     proxyUrl: options?.proxyUrl || null,
+    customMirrors: options?.customMirrors?.length ? options.customMirrors : null,
   });
 }

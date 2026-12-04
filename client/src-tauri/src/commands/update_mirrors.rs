@@ -59,11 +59,43 @@ pub fn integrity(url: &str) -> Option<AssetIntegrity> {
         .cloned()
 }
 
-pub fn metadata_mirrors(api_url: &str) -> Vec<String> {
-    let mut urls: Vec<_> = CONFIG
-        .github_proxies
-        .iter()
-        .map(|base| format!("{}/{api_url}", base.trim_end_matches('/')))
+fn collect_proxy_bases(custom_mirrors: Option<&[String]>) -> Vec<String> {
+    let mut bases = Vec::new();
+    let push_valid = |raw: &str, out: &mut Vec<String>| {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+            return;
+        };
+        if !matches!(parsed.scheme(), "https" | "http")
+            || parsed.host_str().is_none()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return;
+        }
+        if !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    for base in &CONFIG.github_proxies {
+        push_valid(base, &mut bases);
+    }
+    if let Some(custom) = custom_mirrors {
+        for base in custom {
+            push_valid(base, &mut bases);
+        }
+    }
+    bases
+}
+
+pub fn metadata_mirrors(api_url: &str, custom_mirrors: Option<&[String]>) -> Vec<String> {
+    let mut urls: Vec<_> = collect_proxy_bases(custom_mirrors)
+        .into_iter()
+        .map(|base| format!("{base}/{api_url}"))
         .collect();
     if let Some(project) = &CONFIG.sourceforge_project {
         urls.push(format!(
@@ -99,14 +131,13 @@ pub fn release_asset(url: &str) -> Option<(String, String)> {
     Some((tag.into(), filename.into()))
 }
 
-pub fn download_mirrors(url: &str) -> Vec<String> {
+pub fn download_mirrors(url: &str, custom_mirrors: Option<&[String]>) -> Vec<String> {
     let Some((tag, filename)) = release_asset(url) else {
         return Vec::new();
     };
-    let mut urls: Vec<_> = CONFIG
-        .github_proxies
-        .iter()
-        .map(|base| format!("{}/{url}", base.trim_end_matches('/')))
+    let mut urls: Vec<_> = collect_proxy_bases(custom_mirrors)
+        .into_iter()
+        .map(|base| format!("{base}/{url}"))
         .collect();
     if let Some(project) = &CONFIG.sourceforge_project {
         urls.push(format!(
@@ -114,4 +145,8 @@ pub fn download_mirrors(url: &str) -> Vec<String> {
         ));
     }
     urls
+}
+
+pub fn proxy_probe_count(custom_mirrors: Option<&[String]>) -> usize {
+    1 + collect_proxy_bases(custom_mirrors).len()
 }

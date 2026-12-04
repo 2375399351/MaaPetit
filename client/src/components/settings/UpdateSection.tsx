@@ -13,6 +13,7 @@ import {
   PackageCheck,
   Bug,
   Network,
+  Globe,
 } from 'lucide-react';
 import clsx from 'clsx';
 
@@ -42,6 +43,7 @@ export function UpdateSection() {
     mirrorChyanSettings,
     setMirrorChyanCdk,
     setMirrorChyanChannel,
+    setMirrorChyanCustomMirrors,
     proxySettings,
     setProxySettings,
     updateInfo,
@@ -64,6 +66,10 @@ export function UpdateSection() {
   const cdkInputRef = useRef<HTMLInputElement>(null);
   const [proxyInput, setProxyInput] = useState(proxySettings?.url || '');
   const [proxyError, setProxyError] = useState(false);
+  const [mirrorsInput, setMirrorsInput] = useState(
+    (mirrorChyanSettings.customMirrors || []).join('\n'),
+  );
+  const [mirrorsError, setMirrorsError] = useState<string | null>(null);
   const [checkFailed, setCheckFailed] = useState(false);
   const [, setDebugLog] = useState<string[]>([]);
 
@@ -115,6 +121,53 @@ export function UpdateSection() {
       setProxyInput(proxySettings.url);
     }
   }, [proxySettings]);
+
+  // 同步已保存的自定义镜像站到输入框
+  useEffect(() => {
+    const joined = (mirrorChyanSettings.customMirrors || []).join('\n');
+    setMirrorsInput((prev) => (prev.trim() === joined.trim() ? prev : joined));
+  }, [mirrorChyanSettings.customMirrors]);
+
+  // 处理自定义镜像站失焦校验与保存
+  const handleMirrorsBlur = useCallback(() => {
+    const rawTokens = mirrorsInput
+      .split(/[\r\n,;\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (rawTokens.length === 0) {
+      setMirrorChyanCustomMirrors([]);
+      setMirrorsInput('');
+      setMirrorsError(null);
+      return;
+    }
+    const valid: string[] = [];
+    const invalid: string[] = [];
+    for (const token of rawTokens) {
+      const normalized = token.replace(/\/+$/, '');
+      try {
+        const parsed = new URL(normalized);
+        if (
+          (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+          parsed.hostname &&
+          !parsed.search &&
+          !parsed.hash
+        ) {
+          if (!valid.includes(normalized)) valid.push(normalized);
+        } else {
+          invalid.push(token);
+        }
+      } catch {
+        invalid.push(token);
+      }
+    }
+    if (invalid.length > 0) {
+      setMirrorsError(`地址格式无效：${invalid[0]}（需以 https:// 或 http:// 开头）`);
+      return;
+    }
+    setMirrorChyanCustomMirrors(valid);
+    setMirrorsInput(valid.join('\n'));
+    setMirrorsError(null);
+  }, [mirrorsInput, setMirrorChyanCustomMirrors]);
 
   // 开始下载
   const startDownload = useCallback(
@@ -500,6 +553,46 @@ export function UpdateSection() {
                 )}
                 <div className="mt-3 text-xs text-text-muted leading-relaxed space-y-1">
                   <p>{t('proxy.urlHint')}</p>
+                </div>
+              </div>
+            )}
+
+            {/* 自定义 GitHub 镜像加速（持久化在用户配置，更新不被覆盖） */}
+            {!isProxyDisabled && (
+              <div className="pt-4 border-t border-border">
+                <div className="flex items-center gap-3 mb-3">
+                  <Globe className="w-5 h-5 text-accent" />
+                  <span className="font-medium text-text-primary">自定义 GitHub 镜像站（可选）</span>
+                  {(mirrorChyanSettings.customMirrors?.length ?? 0) > 0 && (
+                    <span className="ml-auto text-xs text-accent">
+                      已启用 {mirrorChyanSettings.customMirrors!.length} 个
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  rows={2}
+                  value={mirrorsInput}
+                  onChange={(e) => {
+                    setMirrorsInput(e.target.value);
+                    setMirrorsError(null);
+                  }}
+                  onBlur={handleMirrorsBlur}
+                  placeholder={'每行填写一个镜像前缀，例如：\nhttps://gh-proxy.org'}
+                  className={clsx(
+                    'w-full px-3 py-2 rounded-lg bg-bg-tertiary border text-sm font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 resize-y',
+                    mirrorsError ? 'border-error' : 'border-border',
+                  )}
+                />
+                {mirrorsError && (
+                  <p className="mt-2 text-xs text-error flex items-center gap-1">
+                    <AlertCircle className="w-3 h-3 shrink-0" />
+                    <span>{mirrorsError}</span>
+                  </p>
+                )}
+                <div className="mt-2.5 text-xs text-text-muted leading-relaxed">
+                  <p>
+                    免费线路更新时会自动对填写的镜像站与 GitHub 直连并发测速择优下载；配置保存在用户目录中，软件更新不会被覆盖，且始终强制校验官方 SHA-256。
+                  </p>
                 </div>
               </div>
             )}

@@ -115,6 +115,8 @@ export interface MirrorChyanSettings {
   cdkEncrypted?: string; // 加密后的 CDK（持久化用，XOR + Base64）
   channel: UpdateChannel; // 更新频道：stable(正式版) / beta(公测版)
   githubPat?: string; // GitHub Personal Access Token（支持 classic 和 fine-grained）
+  /** 用户自定义的 GitHub 镜像前缀列表（持久化在用户配置中，更新软件不会被覆盖） */
+  customMirrors?: string[];
 }
 
 // 代理设置

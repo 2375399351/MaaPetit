@@ -493,12 +493,18 @@ function parseGitHubUrl(url: string): { owner: string; repo: string } | null {
  * 根据版本号获取 GitHub Release
  * 在 releases 列表中查找 tag_name 匹配的 release（支持带/不带 v 前缀）
  */
+function configuredCustomMirrors(explicit?: string[]): string[] | undefined {
+  const list = explicit ?? useAppStore.getState().mirrorChyanSettings?.customMirrors;
+  return list && list.length > 0 ? list : undefined;
+}
+
 async function getGitHubReleaseByVersion(
   owner: string,
   repo: string,
   targetVersion: string,
   githubPat?: string,
   proxyUrl?: string,
+  customMirrors?: string[],
 ): Promise<GitHubRelease | null> {
   try {
     return await invoke<GitHubRelease | null>('get_github_release_by_version', {
@@ -507,6 +513,7 @@ async function getGitHubReleaseByVersion(
       targetVersion,
       githubPat,
       proxyUrl: proxyUrl,
+      customMirrors: configuredCustomMirrors(customMirrors),
     });
   } catch (error) {
     log.error('获取 GitHub Release 失败:', error);
@@ -841,6 +848,7 @@ export async function downloadUpdate(
       totalSize,
       sha256,
       proxyUrl: proxySettings?.url,
+      customMirrors: configuredCustomMirrors(),
     });
     if (generation !== downloadGeneration) return { success: false };
     currentSessionId = result.session_id;
@@ -900,6 +908,7 @@ async function checkGitHubUpdate(options: CheckAndDownloadOptions, targetVersion
     ...repository,
     githubPat,
     proxyUrl,
+    customMirrors: configuredCustomMirrors(),
   });
   const candidates = releases
     .filter(
