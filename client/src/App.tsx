@@ -1689,20 +1689,20 @@ function App() {
         e.preventDefault();
         const store = useAppStore.getState();
         const assistOn = useExplorationStore.getState().enabled;
-        const dialogueOn = assistOn && !!store.explorationSettings.AssistDialogue;
-        const otherOn =
-          assistOn &&
-          explorationFeatures.some(
-            ({ key }) => key !== 'AssistDialogue' && !!store.explorationSettings[key],
-          );
-        const next = !dialogueOn;
-        store.setExplorationFeature('AssistDialogue', next);
-        if (!next && !otherOn) {
-          setExplorationEnabled(false);
-        } else if (next) {
+        const next = !assistOn;
+        if (next) {
+          const hasAny = explorationFeatures.some(({ key }) => !!store.explorationSettings[key]);
+          if (!hasAny) {
+            toast.warning('尚未勾选任何常驻辅助项，请先在右侧「配置」中勾选', {
+              id: 'dialogue-hotkey-toggle',
+            });
+            return;
+          }
           setExplorationEnabled(true);
+        } else {
+          setExplorationEnabled(false);
         }
-        toast.info(next ? `常驻自动对话已开启（${toggleDialogueKey}）` : `常驻自动对话已暂停（${toggleDialogueKey}）`, {
+        toast.info(next ? `常驻辅助已开启（${toggleDialogueKey}）` : `常驻辅助已暂停（${toggleDialogueKey}）`, {
           id: 'dialogue-hotkey-toggle',
         });
         return;
@@ -1774,21 +1774,21 @@ function App() {
         lastDialogueToggleTime = now;
         const store = useAppStore.getState();
         const assistOn = useExplorationStore.getState().enabled;
-        const dialogueOn = assistOn && !!store.explorationSettings.AssistDialogue;
-        const otherOn =
-          assistOn &&
-          explorationFeatures.some(
-            ({ key }) => key !== 'AssistDialogue' && !!store.explorationSettings[key],
-          );
-        const next = !dialogueOn;
-        store.setExplorationFeature('AssistDialogue', next);
-        if (!next && !otherOn) {
-          setExplorationEnabled(false);
-        } else if (next) {
-          setExplorationEnabled(true);
-        }
+        const next = !assistOn;
         const label = formatHotkeyLabel(toggleDialogueKey);
-        toast.info(next ? `常驻自动对话已开启（${label}）` : `常驻自动对话已暂停（${label}）`, {
+        if (next) {
+          const hasAny = explorationFeatures.some(({ key }) => !!store.explorationSettings[key]);
+          if (!hasAny) {
+            toast.warning('尚未勾选任何常驻辅助项，请先在右侧「配置」中勾选', {
+              id: 'dialogue-hotkey-toggle',
+            });
+            return;
+          }
+          setExplorationEnabled(true);
+        } else {
+          setExplorationEnabled(false);
+        }
+        toast.info(next ? `常驻辅助已开启（${label}）` : `常驻辅助已暂停（${label}）`, {
           id: 'dialogue-hotkey-toggle',
         });
       }

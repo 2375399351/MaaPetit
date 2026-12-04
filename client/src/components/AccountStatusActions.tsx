@@ -236,11 +236,6 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-medium text-text-primary">{item.label}</span>
-                  {item.key === 'AssistDialogue' && (
-                    <span className="rounded bg-bg-tertiary px-1 py-0.5 text-[9px] font-mono text-text-secondary">
-                      {dialogueHotkey}
-                    </span>
-                  )}
                 </div>
                 <p className="truncate text-[10px] text-text-muted">{item.hint}</p>
               </div>
@@ -285,8 +280,8 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
               title={
                 assistError ||
                 (selectedCount > 0
-                  ? `常驻辅助（${explorationStatusLabels[assistStatus]}）：${enabledItems.map((i) => i.label).join('、')}`
-                  : '常驻辅助（点击右侧配置按钮勾选需要启用的功能）')
+                  ? `常驻辅助（${explorationStatusLabels[assistStatus]}，快捷键 ${dialogueHotkey}）：${enabledItems.map((i) => i.label).join('、')}`
+                  : `常驻辅助（快捷键 ${dialogueHotkey}，点击右侧配置按钮勾选需要启用的功能）`)
               }
             >
               <Sparkles className="h-3 w-3" />
@@ -409,6 +404,9 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-semibold text-text-primary">常驻辅助</span>
+                  <span className="rounded bg-bg-tertiary px-1 py-0.5 text-[10px] font-mono text-text-secondary">
+                    {dialogueHotkey}
+                  </span>
                   {assistEnabled && (
                     <span
                       className={clsx(

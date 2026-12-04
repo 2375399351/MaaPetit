@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Keyboard, Play, StopCircle, AlertCircle, Globe, MessageSquareMore } from 'lucide-react';
+import { Keyboard, Play, StopCircle, AlertCircle, Globe, Sparkles } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { SwitchButton, buildHotkeyCombo } from '@/components/FormControls';
 import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
@@ -119,11 +119,11 @@ export function HotkeySection() {
               />
             </div>
 
-            {/* 开关自动对话快捷键 */}
+            {/* 开关常驻辅助快捷键 */}
             <div className="space-y-2">
               <label className="flex items-center gap-2 text-xs font-medium text-text-secondary">
-                <MessageSquareMore className="w-3 h-3 text-accent" />
-                <span>开关自动对话</span>
+                <Sparkles className="w-3 h-3 text-accent" />
+                <span>开关常驻辅助</span>
               </label>
               <input
                 type="text"
