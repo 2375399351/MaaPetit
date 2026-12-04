@@ -655,6 +655,7 @@ class Exploration(Runtime):
                         typing_acted_sig = None
                         bg_key_stall_count = 0
                         bg_key_last_sig = None
+                        bg_use_click_fallback = False
                     elif not self.stopped and adapter.window_alive():
                         dialogue_active_now = True
                         last_dialogue_seen_at = wall_time.monotonic()
@@ -674,10 +675,10 @@ class Exploration(Runtime):
                             if not is_fg and not bg_use_click_fallback and binding.kind == "key":
                                 if bg_key_last_sig is not None and not self._sig_changed(bg_key_last_sig, sig):
                                     bg_key_stall_count += 1
-                                    if bg_key_stall_count >= 1:
+                                    if bg_key_stall_count >= 3:
                                         bg_use_click_fallback = True
                                         self.log(
-                                            "后台键盘消息未被游戏响应，已自动切换为短暂借用鼠标的后台点击推进。",
+                                            "后台键盘消息连续 3 次未被游戏响应，已临时切换为短暂借用鼠标的后台点击推进。",
                                             detail=True,
                                         )
                                 else:

@@ -14,6 +14,7 @@ from game_keys import Binding, GameKeys, MACRO_KEYS
 
 MAX_CAMERA_PIXELS = 8192
 _WM_ACTIVATE = 0x0006
+_WM_SETFOCUS = 0x0007
 _WA_ACTIVE = 1
 _WM_CHAR = 0x0102
 _WM_MOUSEMOVE = 0x0200
@@ -339,16 +340,17 @@ class ForegroundInput:
         raise NavigationError(f"无法向游戏窗口发送{error_label}（错误 {err}）。")
 
     def _wake_background_window(self, pause=None) -> bool:
-        """Notify an unfocused window via synchronous WM_ACTIVATE(WA_ACTIVE) without stealing focus."""
+        """Notify an unfocused Unity window via WM_ACTIVATE + WM_SETFOCUS without stealing OS focus."""
         if not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
             return False
         if not self.foreground():
             if not self._send_window_message(_WM_ACTIVATE, _WA_ACTIVE, 0, "后台激活通知", allow_post_fallback=True):
                 return False
+            self._send_window_message(_WM_SETFOCUS, 0, 0, "后台焦点通知", allow_post_fallback=True)
             if pause is not None:
-                pause(0.012)
+                pause(0.015)
             else:
-                wall_time.sleep(0.012)
+                wall_time.sleep(0.015)
         return not self.stopped()
 
     def _window_point_coords(
