@@ -169,7 +169,7 @@ class ForegroundSession:
             self._observed_foreground = None
             self.generation += 1
 
-    def wait(self, adapter=None, *, require_foreground=False):
+    def wait(self, adapter=None, *, require_foreground=False, allow_background=False):
         if self.waiting:
             return
         if adapter is None:
@@ -179,14 +179,36 @@ class ForegroundSession:
             adapter = self.adapter
         if not adapter.user32.IsWindow(adapter.hwnd):
             self.window_closed()
+        bg_capable = bool(allow_background and not require_foreground and not adapter.capture_requires_foreground)
         if not self.started:
             if self.stopped():
                 raise TaskStopped("任务已停止。")
             self.started = True
-            # Keep automatic startup focus, but never refocus a paused task.
-            if not self._background_observation and not adapter.foreground():
+            # Keep automatic startup focus for foreground tasks, never steal focus in background UI mode.
+            if not self._background_observation and not bg_capable and not adapter.foreground():
                 if not adapter.controller.post_key_up(18).wait().succeeded:
                     raise NavigationError("未能自动聚焦游戏，请检查窗口连接。")
+        if bg_capable:
+            if self.stopped():
+                raise TaskStopped("任务已停止。")
+            if not adapter.minimized():
+                return
+            begin = wall_time.monotonic()
+            self.waiting = True
+            try:
+                self.notify("游戏窗口已最小化，任务暂停；恢复窗口后自动继续（无需置于前台）。")
+                while adapter.minimized():
+                    if self.stopped() or adapter.stopped():
+                        raise TaskStopped("任务已停止。")
+                    if not adapter.user32.IsWindow(adapter.hwnd):
+                        self.window_closed()
+                    wall_time.sleep(0.08)
+                self.generation += 1
+                self.notify("游戏窗口已恢复，任务继续。")
+            finally:
+                self.paused_seconds += wall_time.monotonic() - begin
+                self.waiting = False
+            return
         if self._background_observation and not require_foreground:
             if self.stopped():
                 raise TaskStopped("任务已停止。")

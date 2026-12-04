@@ -85,8 +85,9 @@ REDEEM_CONFIRM_ROI = (520, 420, 240, 85)
 REDEEM_CONFIRM_FALLBACK = (639, 458)
 REDEEM_MODAL_CLOSE_PT = (859, 212)
 
-PHONE_APP_KEYWORDS = ("活动中心", "络米足迹", "奇物商城", "星订单", "万象收藏", "备忘录")
-MAIN_HUD_KEYWORDS = ("星湾", "络米足迹", "背包")
+HUD_PHONE_BTN_PT = (56, 48)
+PHONE_APP_KEYWORDS = ("奇物商城", "星海唤舟", "络米足迹", "万象收藏", "星订单", "小栖地")
+MAIN_HUD_KEYWORDS = ("星湾", "络米足迹", "背包", "街市导览")
 REWARD_POPUP_KEYWORDS = ("点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续", "获得物品", "恭喜获得")
 SAFE_CLAIM_KEYWORDS = ("一键领取", "全部领取", "领取全部", "领取奖励", "领奖", "签到", "领取")
 FORBIDDEN_BUTTON_KEYWORDS = ("购买", "充值", "前往", "去完成", "解锁", "兑换", "抽取", "祈愿")
@@ -129,9 +130,12 @@ def _is_main_hud(runtime: Runtime, frame: np.ndarray) -> bool:
 
 def _is_phone_open(runtime: Runtime, frame: np.ndarray) -> bool:
     mail_tpl = _load_bgr("ui/phone_mail.png")
-    if _match_template_center(frame, mail_tpl, PHONE_DOCK_ROI, threshold=0.76) is not None:
+    if _match_template_center(frame, mail_tpl, PHONE_DOCK_ROI, threshold=0.78) is not None:
         return True
-    return runtime.find_text(PHONE_APP_KEYWORDS, roi=PHONE_APPS_ROI, frame=frame) is not None
+    gear_tpl = _load_bgr("ui/phone_settings.png")
+    if _match_template_center(frame, gear_tpl, PHONE_DOCK_ROI, threshold=0.78) is not None:
+        return True
+    return runtime.find_text(PHONE_APP_KEYWORDS, roi=PHONE_APPS_ROI, frame=frame, exact=True) is not None
 
 
 def _dismiss_reward_popup(runtime: Runtime, screen_anchor: tuple[str, ...], anchor_roi: tuple[int, int, int, int]) -> bool:
@@ -154,15 +158,20 @@ def _dismiss_reward_popup(runtime: Runtime, screen_anchor: tuple[str, ...], anch
 
 
 def _ensure_phone_open(runtime: Runtime) -> bool:
-    """Ensure the in-game Phone menu (Esc) is open."""
-    for _ in range(4):
+    """Ensure the in-game Phone menu (Esc / top-left Esc icon) is open."""
+    for attempt in range(4):
         if runtime.stopped:
             return False
         frame = runtime.capture()
         if _is_phone_open(runtime, frame):
             return True
         if _is_main_hud(runtime, frame):
-            runtime.press_key(27, post_delay=0.8)  # Esc opens Phone
+            # In background mode (or if Esc didn't open it on attempt 0), click the top-left [Esc] phone button
+            # using borrowed-cursor touch so it works even when Unity ignores background WM_KEYDOWN(Esc).
+            if attempt == 0 and not runtime._use_background_input():
+                runtime.press_key(27, post_delay=0.8)
+            else:
+                runtime.click(HUD_PHONE_BTN_PT[0], HUD_PHONE_BTN_PT[1], post_delay=0.85)
             continue
         # Some other sub-page is open: close via top-right X or Esc.
         close_tpl = _load_bgr("ui/close_x.png")
@@ -183,6 +192,13 @@ def _return_to_main_hud(runtime: Runtime) -> bool:
         frame = runtime.capture()
         if _is_main_hud(runtime, frame):
             return True
+        if _is_phone_open(runtime, frame):
+            # Phone overlay has a top-left close X at (58, 128) which works even in background.
+            if runtime._use_background_input():
+                runtime.click(58, 128, post_delay=0.65)
+            else:
+                runtime.press_key(27, post_delay=0.65)
+            continue
         pt = _match_template_center(frame, close_tpl, CLOSE_X_ROI, threshold=0.78)
         if pt is not None:
             runtime.click(pt[0], pt[1], post_delay=0.65)
@@ -218,7 +234,7 @@ class ClaimMailAction(CustomAction):
     """Open 飞件箱 via Phone dock and claim both 日常飞件 and 系统飞件."""
 
     def run(self, context, argv):
-        runtime = Runtime(context)
+        runtime = Runtime(context, allow_background=True)
         params = parse_custom_param(argv.custom_action_param)
         delete_read = bool(params.get("delete_read_mail", False))
         mail_tpl = _load_bgr("ui/phone_mail.png")
@@ -311,15 +327,19 @@ class ClaimEventsAction(CustomAction):
         return clicked
 
     def run(self, context, argv):
-        runtime = Runtime(context)
+        runtime = Runtime(context, allow_background=True)
         runtime.log("开始执行【活动中心签到与领奖】……")
 
         frame = runtime.capture()
         in_events = runtime.find_text("活动中心", roi=EVENTS_HEADER_ROI, frame=frame) is not None
         if not in_events:
-            # Official HUD shortcut: F2 (VK 113) opens 活动中心 directly from main HUD.
+            # Official HUD shortcut: F2 (VK 113) or clicking top-right 活动中心 icon.
             if _is_main_hud(runtime, frame):
-                runtime.press_key(113, post_delay=1.0)
+                if runtime._use_background_input():
+                    if runtime.click_text("活动中心", roi=(880, 0, 260, 100), frame=frame, post_delay=1.0) is None:
+                        runtime.press_key(113, post_delay=1.0)
+                else:
+                    runtime.press_key(113, post_delay=1.0)
             if runtime.wait_for_text("活动中心", roi=EVENTS_HEADER_ROI, timeout=2.5) is None:
                 if not _ensure_phone_open(runtime):
                     runtime.log("未能打开手机界面，跳过活动中心。")
@@ -384,13 +404,24 @@ class ClaimBazaarDailyAction(CustomAction):
     """Claim completed 每日交游 rewards inside 星空街市 -> 街市导览."""
 
     def run(self, context, argv):
-        runtime = Runtime(context)
+        runtime = Runtime(context, allow_background=True)
         runtime.log("开始执行【星空街市 · 每日交游领奖】……")
 
         frame = runtime.capture()
         in_guide = runtime.find_text(("街市导览", "每日交游"), roi=(20, 15, 420, 260), frame=frame) is not None
         if not in_guide:
-            runtime.log("当前未打开「街市导览」界面，请先在星空街市打开街市导览后再运行本任务。")
+            # In 星空街市, 街市导览 is on the top-right HUD ([F5] 街市导览).
+            hud_hit = runtime.find_text("街市导览", roi=(1060, 0, 180, 100), frame=frame)
+            if hud_hit is not None:
+                if runtime._use_background_input():
+                    runtime.click(hud_hit.center[0], max(32, hud_hit.center[1] - 20), post_delay=0.9)
+                else:
+                    runtime.press_key(116, post_delay=0.9)  # F5
+                if runtime.wait_for_text(("街市导览", "每日交游"), roi=(20, 15, 420, 260), timeout=3.5) is not None:
+                    frame = runtime.capture()
+                    in_guide = True
+        if not in_guide:
+            runtime.log("当前未在星空街市或未打开「街市导览」界面，请前往星空街市后再运行本任务。")
             return False
 
         # Ensure first tab (每日交游) is active
@@ -473,16 +504,16 @@ class ClaimFootprintsAction(CustomAction):
     """Open 足迹手册 (hotkey L) and claim all completed milestone rewards."""
 
     def run(self, context, argv):
-        runtime = Runtime(context)
+        runtime = Runtime(context, allow_background=True)
         badge_tpl = _load_bgr("ui/gift_badge.png")
         runtime.log("开始执行【领取足迹手册】……")
 
         frame = runtime.capture()
         in_fp = runtime.find_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, frame=frame) is not None
         if not in_fp:
-            if _is_main_hud(runtime, frame):
+            if _is_main_hud(runtime, frame) and not runtime._use_background_input():
                 runtime.press_key(ord("L"), post_delay=0.9)
-            if runtime.wait_for_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, timeout=2.5) is None:
+            if runtime.wait_for_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, timeout=2.0) is None:
                 if _ensure_phone_open(runtime):
                     runtime.click_text("络米足迹", roi=PHONE_APPS_ROI, post_delay=1.0)
             if runtime.wait_for_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, timeout=4.0) is None:
@@ -699,7 +730,7 @@ class RedeemCodesAction(CustomAction):
     """Redeem built-in and custom gift codes via 手机 -> 设置 -> 账号 -> 前往兑换."""
 
     def run(self, context, argv):
-        runtime = Runtime(context)
+        runtime = Runtime(context, allow_background=True)
         params = parse_custom_param(argv.custom_action_param)
         use_builtin = bool(params.get("use_builtin", True))
         custom_codes = _parse_redeem_codes(str(params.get("codes") or ""))

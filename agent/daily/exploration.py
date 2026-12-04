@@ -484,7 +484,7 @@ class Exploration(Runtime):
 
     def _run_auto_reel(self, adapter: ForegroundInput, vision) -> tuple[str, int]:
         """Hold Left Mouse to reel a hooked fish, releasing whenever the red tension line appears."""
-        from action.fishing import _set_left_hold
+        from fishing_vision import set_left_hold as _set_left_hold
 
         reel_start = wall_time.monotonic()
         reel_deadline = reel_start + 45.0
@@ -556,7 +556,7 @@ class Exploration(Runtime):
             self.log("缺少自动拾取识别模板（resource/image/exploration/），自动拾取将跳过。")
             pickup_on = False
         if fishing_on:
-            from action.fishing import FishingVision
+            from fishing_vision import FishingVision
             self._fishing_vision = FishingVision()
             if not self._fishing_vision.bite_ready:
                 self.log("缺少咬钩图标模板（resource/image/fishing/bite_icon.png），自动提竿将跳过。")
@@ -674,10 +674,10 @@ class Exploration(Runtime):
                             if not is_fg and not bg_use_click_fallback and binding.kind == "key":
                                 if bg_key_last_sig is not None and not self._sig_changed(bg_key_last_sig, sig):
                                     bg_key_stall_count += 1
-                                    if bg_key_stall_count >= 2:
+                                    if bg_key_stall_count >= 1:
                                         bg_use_click_fallback = True
                                         self.log(
-                                            "后台键盘消息未被游戏响应，已自动切换为后台点击对话框推进。",
+                                            "后台键盘消息未被游戏响应，已自动切换为短暂借用鼠标的后台点击推进。",
                                             detail=True,
                                         )
                                 else:

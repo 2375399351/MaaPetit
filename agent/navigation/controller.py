@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import os
 import re
+import time as wall_time
 from task_control import task_time as time
 
 from .models import GameWindowClosed, NavigationError
@@ -11,6 +13,28 @@ from game_keys import Binding, GameKeys, MACRO_KEYS
 
 
 MAX_CAMERA_PIXELS = 8192
+_WM_ACTIVATE = 0x0006
+_WA_ACTIVE = 1
+_WM_CHAR = 0x0102
+_WM_MOUSEMOVE = 0x0200
+_WM_LBUTTONDOWN = 0x0201
+_WM_LBUTTONUP = 0x0202
+_WM_MOUSEWHEEL = 0x020A
+_WM_MOUSEHWHEEL = 0x020E
+_MK_LBUTTON = 0x0001
+_SMTO_NORMAL = 0x0000
+_ERROR_TIMEOUT = 1460
+_WINDOW_SEND_TIMEOUT_MS = 2000
+_MONITOR_DEFAULTTONEAREST = 2
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
 
 
 class MouseEvent(ctypes.Structure):
@@ -87,6 +111,19 @@ class ForegroundInput:
         self.user32.SendMessageTimeoutW.restype = ctypes.c_size_t
         self.user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         self.user32.GetClientRect.restype = wintypes.BOOL
+        self.user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        self.user32.ClientToScreen.restype = wintypes.BOOL
+        self.user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+        self.user32.SetCursorPos.restype = wintypes.BOOL
+        self.user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        self.user32.MonitorFromWindow.restype = wintypes.HMONITOR
+        self.user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+        self.user32.GetMonitorInfoW.restype = wintypes.BOOL
+        try:
+            self.user32.SetThreadDpiAwarenessContext.argtypes = [wintypes.HANDLE]
+            self.user32.SetThreadDpiAwarenessContext.restype = wintypes.HANDLE
+        except Exception:
+            pass
         self.user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
         self.user32.GetWindowTextLengthW.restype = ctypes.c_int
         self.user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -136,82 +173,384 @@ class ForegroundInput:
                     raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
                 time.sleep(.05)
 
-    def _wake_background_window(self, pause=None):
-        """Notify an unfocused Unity window via WM_ACTIVATE(WA_ACTIVE) without stealing OS focus.
+    def capturable(self):
+        return bool(
+            self.user32.IsWindow(self.hwnd)
+            and not self.user32.IsIconic(self.hwnd)
+            and (not self.capture_requires_foreground or self.foreground())
+        )
 
-        Follows MaaFramework (`InputUtils.h::send_activate_message`) and BetterGI
-        (`PostMessageSimulator.Activate`): deliver WM_ACTIVATE synchronously (with a
-        short timeout so a hung window can never block us) and yield ~15ms so Unity's
-        WndProc updates its active flag before the input message arrives.
-        """
-        if not self.foreground():
-            result = ctypes.c_size_t(0)
-            # SMTO_ABORTIFHUNG = 0x0002, timeout = 50ms
-            ok = self.user32.SendMessageTimeoutW(
-                self.hwnd, 0x0006, 1, 0, 0x0002, 50, ctypes.byref(result)
+    @contextmanager
+    def _per_monitor_dpi(self):
+        prev = None
+        try:
+            prev = self.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            prev = None
+        try:
+            yield
+        finally:
+            if prev:
+                try:
+                    self.user32.SetThreadDpiAwarenessContext(prev)
+                except Exception:
+                    pass
+
+    def _clickable_screen_bounds(
+        self,
+        *,
+        margin_px: int = 2,
+        check_work_area: bool = True,
+    ) -> tuple[int, int, int, int] | None:
+        """Compute physical screen bounds inside client area and away from taskbar/offscreen edges."""
+        with self._per_monitor_dpi():
+            if not self.user32.IsWindow(self.hwnd):
+                return None
+            rc = wintypes.RECT()
+            if not self.user32.GetClientRect(self.hwnd, ctypes.byref(rc)):
+                return None
+            cw, ch = int(rc.right - rc.left), int(rc.bottom - rc.top)
+            if cw <= 0 or ch <= 0:
+                return None
+            origin = wintypes.POINT(0, 0)
+            if not self.user32.ClientToScreen(self.hwnd, ctypes.byref(origin)):
+                return None
+            c_left, c_top = int(origin.x), int(origin.y)
+            c_right, c_bottom = c_left + cw, c_top + ch
+            hmon = self.user32.MonitorFromWindow(self.hwnd, _MONITOR_DEFAULTTONEAREST)
+            if not hmon:
+                return None
+            mi = _MONITORINFO()
+            mi.cbSize = ctypes.sizeof(_MONITORINFO)
+            if not self.user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                return None
+            mon, work = mi.rcMonitor, mi.rcWork
+            left = max(c_left, int(mon.left))
+            top = max(c_top, int(mon.top))
+            right = min(c_right, int(mon.right))
+            bottom = min(c_bottom, int(mon.bottom))
+            if left >= right or top >= bottom:
+                return None
+            if not check_work_area:
+                return left, top, right, bottom
+            mon_w = int(mon.right - mon.left)
+            mon_h = int(mon.bottom - mon.top)
+            is_oversized = ch > mon_h + 2 or cw > mon_w + 2
+            is_fullscreen_fg = (
+                not is_oversized
+                and c_left <= int(mon.left)
+                and c_top <= int(mon.top)
+                and c_right >= int(mon.right)
+                and c_bottom >= int(mon.bottom)
+                and int(self.user32.GetForegroundWindow() or 0) == int(self.hwnd)
             )
-            if not ok:
-                self.user32.PostMessageW(self.hwnd, 0x0006, 1, 0)
-            if pause is not None:
-                pause(0.015)
-            else:
-                time.sleep(0.015)
+            if is_fullscreen_fg:
+                return left, top, right, bottom
+            pad = max(0, int(margin_px))
+            s_left = int(work.left) + pad if work.left > mon.left else int(work.left)
+            s_top = int(work.top) + pad if work.top > mon.top else int(work.top)
+            s_right = int(work.right) - pad if work.right < mon.right else int(work.right)
+            s_bottom = int(work.bottom) - pad if work.bottom < mon.bottom else int(work.bottom)
+            left = max(left, s_left)
+            top = max(top, s_top)
+            right = min(right, s_right)
+            bottom = min(bottom, s_bottom)
+            if left >= right or top >= bottom:
+                return None
+            return left, top, right, bottom
 
-    def click_window_key(self, key, pause, seconds=.05):
+    def _screen_point_clickable(
+        self,
+        screen_x: int,
+        screen_y: int,
+        *,
+        margin_px: int = 2,
+        check_work_area: bool = True,
+    ) -> bool:
+        bounds = self._clickable_screen_bounds(
+            margin_px=margin_px,
+            check_work_area=check_work_area,
+        )
+        if bounds is None:
+            return False
+        left, top, right, bottom = bounds
+        return left <= screen_x < right and top <= screen_y < bottom
+
+    @contextmanager
+    def _borrowed_cursor(self, screen_x: int, screen_y: int, *, enabled: bool = True):
+        from mouse_guard import guarded_borrowed_cursor
+
+        clip_rect = (
+            self._clickable_screen_bounds(margin_px=2, check_work_area=True)
+            if enabled
+            else None
+        )
+        with guarded_borrowed_cursor(
+            screen_x,
+            screen_y,
+            enabled=enabled,
+            clickable_check=lambda sx, sy: self._screen_point_clickable(
+                sx, sy, margin_px=2, check_work_area=True
+            ),
+            per_monitor_dpi=self._per_monitor_dpi,
+            stopped=self.stopped,
+            ready=self.capturable,
+            clip_rect=clip_rect,
+        ) as lease:
+            yield lease
+
+    def _send_window_message(
+        self,
+        msg: int,
+        wparam: int,
+        lparam: int,
+        error_label: str,
+        *,
+        allow_post_fallback: bool = False,
+        ignore_stop: bool = False,
+    ) -> bool:
+        if not self.hwnd or not self.user32.IsWindow(self.hwnd):
+            return False
+        if not ignore_stop and self.stopped():
+            return False
+        result = ctypes.c_size_t(0)
+        ctypes.set_last_error(0)
+        ok = self.user32.SendMessageTimeoutW(
+            self.hwnd,
+            msg,
+            wparam,
+            lparam,
+            _SMTO_NORMAL,
+            _WINDOW_SEND_TIMEOUT_MS,
+            ctypes.byref(result),
+        )
+        if ok:
+            return True
+        err = ctypes.get_last_error()
+        if allow_post_fallback and err in (0, _ERROR_TIMEOUT) and self.user32.IsWindow(self.hwnd):
+            ctypes.set_last_error(0)
+            if self.user32.PostMessageW(self.hwnd, msg, wparam, lparam):
+                return True
+            err = ctypes.get_last_error() or err
+        if self.stopped() or not self.user32.IsWindow(self.hwnd):
+            return False
+        if err in (0, _ERROR_TIMEOUT):
+            return False
+        raise NavigationError(f"无法向游戏窗口发送{error_label}（错误 {err}）。")
+
+    def _wake_background_window(self, pause=None) -> bool:
+        """Notify an unfocused window via synchronous WM_ACTIVATE(WA_ACTIVE) without stealing focus."""
+        if not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
+            return False
+        if not self.foreground():
+            if not self._send_window_message(_WM_ACTIVATE, _WA_ACTIVE, 0, "后台激活通知", allow_post_fallback=True):
+                return False
+            if pause is not None:
+                pause(0.012)
+            else:
+                wall_time.sleep(0.012)
+        return not self.stopped()
+
+    def _window_point_coords(
+        self,
+        x,
+        y,
+        *,
+        ref_size: tuple[int, int] = (1280, 720),
+        check_work_area: bool = True,
+    ):
+        if (type(x) not in (int, float) or type(y) not in (int, float)
+                or not (x == x and y == y) or not self.user32.IsWindow(self.hwnd)):
+            return None
+        with self._per_monitor_dpi():
+            rc = wintypes.RECT()
+            if not self.user32.GetClientRect(self.hwnd, ctypes.byref(rc)):
+                return None
+            width, height = int(rc.right - rc.left), int(rc.bottom - rc.top)
+            if width <= 0 or height <= 0:
+                return None
+            ref_w, ref_h = ref_size
+            cx = max(0, min(width - 1, int(round(float(x) * width / ref_w))))
+            cy = max(0, min(height - 1, int(round(float(y) * height / ref_h))))
+            pt = wintypes.POINT(cx, cy)
+            if not self.user32.ClientToScreen(self.hwnd, ctypes.byref(pt)):
+                return None
+            sx, sy = int(pt.x), int(pt.y)
+            if not self._screen_point_clickable(sx, sy, margin_px=2, check_work_area=check_work_area):
+                return None
+            lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+            return lparam, sx, sy, cx, cy
+
+    def click_window_key(self, key, pause=None, seconds=.05):
         """Post a window-scoped key pulse (WM_ACTIVATE + WM_KEYDOWN + WM_CHAR + WM_KEYUP)."""
         if type(key) is not int or not 0 < key < 256 or not .01 <= seconds <= 1:
             raise NavigationError("后台按键参数无效。")
         if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
             return False
-        self._wake_background_window(pause)
+        if not self._wake_background_window(pause):
+            return False
         if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
             return False
         scan = self.user32.MapVirtualKeyW(key, 4)  # MAPVK_VK_TO_VSC_EX
         extended = (scan >> 8) in (0xE0, 0xE1)
         flags = 1 | ((scan & 0xFF) << 16) | (int(extended) << 24)
-        # Alt uses WM_SYSKEY*, other configured keys use WM_KEY*.
         down, up = (0x0104, 0x0105) if key in (18, 164, 165) else (0x0100, 0x0101)
         if not self.user32.PostMessageW(self.hwnd, down, key, flags):
             raise NavigationError(f"无法向游戏窗口发送后台按键（错误 {ctypes.get_last_error()}）。")
-        # Mirror BetterGI's PostMessageSimulator: emit WM_CHAR for character/space keys.
         if down == 0x0100 and (key == 0x20 or 0x30 <= key <= 0x5A):
-            self.user32.PostMessageW(self.hwnd, 0x0102, key, flags)
+            self.user32.PostMessageW(self.hwnd, _WM_CHAR, key, flags)
         try:
-            return pause(seconds)
+            if pause is not None:
+                return bool(pause(seconds))
+            wall_time.sleep(seconds)
+            return not self.stopped()
         finally:
-            # Even Stop during the pulse must enqueue the matching window-only up.
-            # Never use global key_up here: it could affect the user's active app.
             if self.user32.IsWindow(self.hwnd):
-                if not self.user32.PostMessageW(self.hwnd, up, key, flags | 0xC0000000):
-                    raise NavigationError(f"无法释放游戏窗口的后台按键（错误 {ctypes.get_last_error()}）。")
+                self.user32.PostMessageW(self.hwnd, up, key, flags | 0xC0000000)
 
-    def click_window_pos(self, x, y, pause, seconds=.06, *, ref_size=(1280, 720)):
-        """Post a window-scoped left click without moving the real cursor or stealing focus."""
+    def click_window_pos(
+        self,
+        x,
+        y,
+        pause=None,
+        seconds=.06,
+        *,
+        with_cursor_pos: bool = True,
+        ref_size: tuple[int, int] = (1280, 720),
+    ):
+        """Send a synchronous background left click without stealing focus; briefly borrows OS cursor."""
         if not .01 <= seconds <= 1:
             raise NavigationError("后台点击时长参数无效。")
-        if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
+        if self.stopped() or not self.capturable():
             return False
-        rect = wintypes.RECT()
-        if not self.user32.GetClientRect(self.hwnd, ctypes.byref(rect)):
+        coords = self._window_point_coords(x, y, ref_size=ref_size, check_work_area=bool(with_cursor_pos))
+        if coords is None:
             return False
-        width = rect.right - rect.left
-        height = rect.bottom - rect.top
-        if width <= 0 or height <= 0:
+        lparam, screen_x, screen_y, _, _ = coords
+        if not self._wake_background_window(pause):
             return False
-        ref_w, ref_h = ref_size
-        px = max(0, min(width - 1, int(round(float(x) * width / ref_w))))
-        py = max(0, min(height - 1, int(round(float(y) * height / ref_h))))
-        lparam = ((py & 0xFFFF) << 16) | (px & 0xFFFF)
-        self._wake_background_window(pause)
-        if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
+        with self._borrowed_cursor(screen_x, screen_y, enabled=with_cursor_pos) as cursor_ok:
+            if not cursor_ok:
+                return False
+            if with_cursor_pos:
+                wall_time.sleep(0.002)
+            if not self._send_window_message(_WM_MOUSEMOVE, 0, lparam, "后台鼠标移动", allow_post_fallback=True):
+                return False
+            # Let unfocused Unity EventSystem / InputSystem update hover coordinates before DOWN.
+            wall_time.sleep(0.06 if with_cursor_pos else 0.01)
+            if not self._send_window_message(_WM_LBUTTONDOWN, _MK_LBUTTON, lparam, "后台鼠标点击"):
+                return False
+            try:
+                if with_cursor_pos:
+                    wall_time.sleep(seconds)
+                    pressed = not self.stopped()
+                else:
+                    pressed = bool(pause(seconds)) if pause is not None else (wall_time.sleep(seconds), not self.stopped())[1]
+            finally:
+                self._send_window_message(
+                    _WM_LBUTTONUP, 0, lparam, "后台鼠标点击释放", allow_post_fallback=True, ignore_stop=True
+                )
+            if with_cursor_pos:
+                wall_time.sleep(0.025)
+                return pressed and not self.stopped()
+            return pressed
+
+    def swipe_window_pos(
+        self,
+        begin: tuple[int, int],
+        end: tuple[int, int],
+        duration_ms: int = 350,
+        *,
+        ref_size: tuple[int, int] = (1280, 720),
+    ) -> bool:
+        """Send a synchronous bounded drag between two points in background by briefly borrowing the cursor."""
+        if self.stopped() or not self.capturable():
             return False
-        if not self.user32.PostMessageW(self.hwnd, 0x0201, 0x0001, lparam):
-            raise NavigationError(f"无法向游戏窗口发送后台点击（错误 {ctypes.get_last_error()}）。")
-        try:
-            return pause(seconds)
-        finally:
-            if self.user32.IsWindow(self.hwnd):
-                self.user32.PostMessageW(self.hwnd, 0x0202, 0, lparam)
+        c0 = self._window_point_coords(begin[0], begin[1], ref_size=ref_size, check_work_area=True)
+        c1 = self._window_point_coords(end[0], end[1], ref_size=ref_size, check_work_area=True)
+        if c0 is None or c1 is None:
+            return False
+        lp0, sx0, sy0, cx0, cy0 = c0
+        _, sx1, sy1, cx1, cy1 = c1
+        if not self._wake_background_window():
+            return False
+        duration_s = max(0.12, min(1.5, float(duration_ms or 350) / 1000.0))
+        steps = max(8, min(30, round(duration_s / 0.02)))
+        last_lp = lp0
+        pressed = False
+        with self._borrowed_cursor(sx0, sy0, enabled=True) as cursor_ok:
+            if not cursor_ok:
+                return False
+            wall_time.sleep(0.002)
+            if not self._send_window_message(_WM_MOUSEMOVE, 0, lp0, "后台拖动起点", allow_post_fallback=True):
+                return False
+            wall_time.sleep(0.025)
+            if not self._send_window_message(_WM_LBUTTONDOWN, _MK_LBUTTON, lp0, "后台拖动按下"):
+                return False
+            pressed = True
+            try:
+                wall_time.sleep(0.02)
+                for step in range(1, steps + 1):
+                    if self.stopped() or not self.capturable():
+                        return False
+                    ratio = step / steps
+                    cx = round(cx0 + (cx1 - cx0) * ratio)
+                    cy = round(cy0 + (cy1 - cy0) * ratio)
+                    sx = round(sx0 + (sx1 - sx0) * ratio)
+                    sy = round(sy0 + (sy1 - sy0) * ratio)
+                    if not self._screen_point_clickable(sx, sy, margin_px=2, check_work_area=True):
+                        return False
+                    last_lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+                    with self._per_monitor_dpi():
+                        self.user32.SetCursorPos(sx, sy)
+                    if not self._send_window_message(_WM_MOUSEMOVE, _MK_LBUTTON, last_lp, "后台拖动轨迹", allow_post_fallback=True):
+                        return False
+                    wall_time.sleep(duration_s / steps)
+                wall_time.sleep(0.03)
+                return not self.stopped()
+            finally:
+                if pressed:
+                    self._send_window_message(
+                        _WM_LBUTTONUP, 0, last_lp, "后台拖动释放", allow_post_fallback=True, ignore_stop=True
+                    )
+                    wall_time.sleep(0.02)
+
+    def scroll_window_pos(
+        self,
+        x: int,
+        y: int,
+        dx: int,
+        dy: int,
+        *,
+        ref_size: tuple[int, int] = (1280, 720),
+    ) -> bool:
+        """Send synchronous WM_MOUSEWHEEL in background by briefly borrowing the cursor."""
+        if self.stopped() or not self.capturable():
+            return False
+        coords = self._window_point_coords(x, y, ref_size=ref_size, check_work_area=True)
+        if coords is None:
+            return False
+        lparam, screen_x, screen_y, _, _ = coords
+        if not self._wake_background_window():
+            return False
+        screen_lparam = ((screen_y & 0xFFFF) << 16) | (screen_x & 0xFFFF)
+        with self._borrowed_cursor(screen_x, screen_y, enabled=True) as cursor_ok:
+            if not cursor_ok:
+                return False
+            wall_time.sleep(0.002)
+            if not self._send_window_message(_WM_MOUSEMOVE, 0, lparam, "后台鼠标移动", allow_post_fallback=True):
+                return False
+            wall_time.sleep(0.04)
+            if dy:
+                delta_y = max(-32768, min(32767, round(dy)))
+                if not self._send_window_message(_WM_MOUSEWHEEL, (delta_y & 0xFFFF) << 16, screen_lparam, "后台滚轮消息"):
+                    return False
+            if dx:
+                delta_x = max(-32768, min(32767, round(dx)))
+                if not self._send_window_message(_WM_MOUSEHWHEEL, (delta_x & 0xFFFF) << 16, screen_lparam, "后台横向滚轮消息"):
+                    return False
+            wall_time.sleep(0.03)
+        return not self.stopped()
 
     @property
     def generation(self):

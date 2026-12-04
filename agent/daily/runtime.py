@@ -88,8 +88,9 @@ def _clamp_point(x: int, y: int) -> tuple[int, int]:
 
 
 class Runtime:
-    def __init__(self, context):
+    def __init__(self, context, *, allow_background: bool = False):
         self.context = context
+        self.allow_background = bool(allow_background)
         session = active_session()
         self.controller = session.controller if session else context.tasker.controller
         self.game_keys = GameKeys(context)
@@ -105,10 +106,17 @@ class Runtime:
             return session.stopped()
         return bool(self.context.tasker.stopping)
 
-    def _foreground_guard(self) -> None:
+    def _foreground_guard(self, *, require_foreground: bool = False) -> None:
         session = active_session()
         if session is not None:
-            session.wait(require_foreground=True)
+            use_bg = self.allow_background and not require_foreground
+            session.wait(require_foreground=not use_bg, allow_background=use_bg)
+
+    def _use_background_input(self) -> bool:
+        if not self.allow_background:
+            return False
+        adapter = self._foreground_input()
+        return (not adapter.foreground()) and adapter.capturable()
 
     def _foreground_input(self) -> ForegroundInput:
         if self._input is None:
@@ -136,7 +144,7 @@ class Runtime:
     def capture(self):
         session = active_session()
         if session is not None:
-            session.wait()
+            session.wait(allow_background=self.allow_background)
         job = self.controller.post_screencap()
         job.wait()
         frame = self.controller.cached_image
@@ -148,7 +156,10 @@ class Runtime:
     def click(self, x: int, y: int, *, post_delay: float = 0.45) -> bool:
         self._foreground_guard()
         cx, cy = _clamp_point(x, y)
-        succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
+        if self._use_background_input():
+            succeeded = bool(self._foreground_input().click_window_pos(cx, cy, with_cursor_pos=True))
+        else:
+            succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
         if succeeded and post_delay > 0:
             self.sleep(post_delay)
         return succeeded
@@ -173,21 +184,35 @@ class Runtime:
         self._foreground_guard()
         sx1, sy1 = _clamp_point(x1, y1)
         sx2, sy2 = _clamp_point(x2, y2)
-        succeeded = bool(
-            self.controller.post_swipe(sx1, sy1, sx2, sy2, max(100, int(duration_ms))).wait().succeeded
-        )
+        if self._use_background_input():
+            succeeded = bool(
+                self._foreground_input().swipe_window_pos(
+                    (sx1, sy1), (sx2, sy2), duration_ms=max(120, int(duration_ms))
+                )
+            )
+        else:
+            succeeded = bool(
+                self.controller.post_swipe(sx1, sy1, sx2, sy2, max(100, int(duration_ms))).wait().succeeded
+            )
         if succeeded and post_delay > 0:
             self.sleep(post_delay)
         return succeeded
 
     def press_key(self, target: str | int, *, post_delay: float = 0.4) -> bool:
         self._foreground_guard()
+        use_bg = self._use_background_input()
         if isinstance(target, int):
-            succeeded = bool(self.controller.post_click_key(target).wait().succeeded)
+            if use_bg:
+                succeeded = bool(self._foreground_input().click_window_key(target))
+            else:
+                succeeded = bool(self.controller.post_click_key(target).wait().succeeded)
         else:
             binding = self.game_keys.get(target) if target in DEFAULTS else parse_key(target)
             if binding.kind == "mouse":
+                self._foreground_guard(require_foreground=True)
                 succeeded = self._foreground_input().click_mouse(binding.code)
+            elif use_bg:
+                succeeded = bool(self._foreground_input().click_window_key(binding.code))
             else:
                 succeeded = bool(self.controller.post_click_key(binding.code).wait().succeeded)
         if succeeded and post_delay > 0:
