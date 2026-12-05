@@ -44,6 +44,7 @@ from bazaar_fishing_vision import (
     wrap_angle_deg,
 )
 from client_config import parse_custom_param
+from coastal_samples import CoastalSampleCollector
 from coastal_vision import CoastalVision, FishShadow, aim_and_cast_reticle
 from daily.exploration import DialogueDetector
 from daily.runtime import Runtime
@@ -855,6 +856,7 @@ class BazaarBridgeFishingAction(CustomAction):
         fishing_vision: FishingVision,
         detector: DialogueDetector,
         food_vision: FoodVision,
+        sampler: CoastalSampleCollector,
         *,
         side: str,
         spot_label: str,
@@ -883,6 +885,7 @@ class BazaarBridgeFishingAction(CustomAction):
 
             adapter.check()
             frame = runtime.capture()
+            sampler.maybe_capture_lighting_shift(frame)
             if runtime.find_text(BAG_FULL_KEYWORDS, frame=frame) is not None:
                 runtime.log("检测到背包已满或钓具状态提示，街市绕桥钓鱼安全停止。")
                 return ("stop", catches_added, casts_added, eats_added)
@@ -946,6 +949,8 @@ class BazaarBridgeFishingAction(CustomAction):
                 skip_zones.append((target.cx, target.cy, task_time.monotonic() + 10.0))
                 continue
 
+            if target.is_gold:
+                sampler.submit(frame, "bazaar_gold_fish")
             gold_tag = "金边高品质" if target.is_gold else ""
             runtime.log(
                 f"{spot_label}锁定{gold_tag}运河鱼影（{int(target.cx)},{int(target.cy)}，面积 {target.area_px}），精准抛竿瞄准中……",
@@ -978,6 +983,7 @@ class BazaarBridgeFishingAction(CustomAction):
                     eats_added += 1
                 continue
             if aim_res.status == "cancelled":
+                sampler.submit(aim_res.frame, "bazaar_cast_escape")
                 skip_zones.append((target.cx, target.cy, task_time.monotonic() + 7.5))
                 consecutive_misses += 1
                 runtime.sleep(0.35)
@@ -1009,6 +1015,8 @@ class BazaarBridgeFishingAction(CustomAction):
                 catches_added += 1
                 consecutive_misses = 0
             else:
+                if outcome in ("escaped", "miss"):
+                    sampler.submit(runtime.capture(), "bazaar_cast_escape")
                 consecutive_misses += 1
                 if consecutive_misses >= 3:
                     return ("done", catches_added, casts_added, eats_added)
@@ -1193,6 +1201,7 @@ class BazaarBridgeFishingAction(CustomAction):
         localizer = BazaarBridgeLocalizer()
         detector = DialogueDetector()
         food_vision = FoodVision()
+        sampler = CoastalSampleCollector()
         adapter = runtime._foreground_input()
 
         params = parse_custom_param(argv.custom_action_param)
@@ -1220,6 +1229,7 @@ class BazaarBridgeFishingAction(CustomAction):
         catches = 0
         eats = 0
         crossings = 0
+        pose_lost_failure = False
         harvest_counts: Counter[str] = Counter()
 
         try:
@@ -1236,8 +1246,10 @@ class BazaarBridgeFishingAction(CustomAction):
             if runtime.stopped:
                 return False
             if pose is None:
+                sampler.submit(runtime.capture(), "bazaar_pose_lost")
                 runtime.log("未能通过拱桥视觉定位当前位置，请站在星空街市蓝金色拱桥附近后重试。")
                 return False
+            sampler.submit(runtime.capture(), "bazaar_startup")
 
             # Pick initial bank and starting corner directly from true metric world coordinates.
             bank_idx = 0 if pose.y < 0.0 else 1
@@ -1275,6 +1287,8 @@ class BazaarBridgeFishingAction(CustomAction):
                     if runtime.stopped:
                         return False
                     if pose is None:
+                        sampler.submit(runtime.capture(), "bazaar_pose_lost")
+                        pose_lost_failure = True
                         runtime.log(f"前往 {spot['label']} 时丢失拱桥定位，街市绕桥钓鱼安全停止。")
                         break
 
@@ -1285,6 +1299,7 @@ class BazaarBridgeFishingAction(CustomAction):
                         fishing_vision,
                         detector,
                         food_vision,
+                        sampler,
                         side=spot["side"],
                         spot_label=spot["label"],
                         max_catches=max_catches,
@@ -1329,6 +1344,8 @@ class BazaarBridgeFishingAction(CustomAction):
                 if runtime.stopped:
                     return False
                 if pose is None:
+                    sampler.submit(runtime.capture(), "bazaar_pose_lost")
+                    pose_lost_failure = True
                     runtime.log("过桥或 180° 掉头后未能重新定位拱桥位姿，街市绕桥钓鱼安全停止。")
                     break
                 crossings += 1
@@ -1343,4 +1360,4 @@ class BazaarBridgeFishingAction(CustomAction):
         runtime.log(
             f"星空街市绕桥钓鱼结束：共抛竿 {casts} 次，成功钓获 {catches} 条{cross_summary}{eat_summary}{harvest_note}。"
         )
-        return True
+        return not pose_lost_failure
