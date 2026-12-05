@@ -194,11 +194,34 @@ def segment_open_ocean(bgr: np.ndarray) -> np.ndarray:
     fh, fw = bgr.shape[:2]
 
     def _extract_ocean(seed_mask: np.ndarray, s_min: int, r_cap: float) -> np.ndarray:
+        bg = b - g
         seed_vs = vv[seed_mask]
+        seed_bgs = bg[seed_mask]
         if seed_vs.size >= 3000:
-            v_floor = max(32.0, min(95.0, float(np.median(seed_vs)) * 0.65))
+            med_v = float(np.median(seed_vs))
+            med_bg = float(np.median(seed_bgs))
+            v_floor = max(32.0, min(95.0, med_v * 0.65))
+            # Reject glowing bioluminescent/electric-blue breaking surf crests that are
+            # simultaneously much brighter and far more blue-excessive than calm deep ocean.
+            glow_surf = (
+                (hh >= 95)
+                & (hh <= 118)
+                & (ss >= 140)
+                & (vv >= med_v + 38.0)
+                & (bg >= med_bg + 16.0)
+            )
         else:
             v_floor = 48.0
+            glow_surf = np.zeros((fh, fw), dtype=bool)
+
+        if int(np.count_nonzero(glow_surf)) >= 400:
+            surf_u8 = cv2.dilate(
+                glow_surf.astype(np.uint8) * 255,
+                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)),
+            )
+            not_surf = surf_u8 == 0
+        else:
+            not_surf = np.ones((fh, fw), dtype=bool)
 
         core = (
             (hh >= 92)
@@ -206,7 +229,8 @@ def segment_open_ocean(bgr: np.ndarray) -> np.ndarray:
             & (ss >= s_min)
             & (vv >= v_floor)
             & (r_ratio <= r_cap)
-            & ((b - g) >= 10.0)
+            & (bg >= 10.0)
+            & not_surf
         ).astype(np.uint8) * 255
 
         core = cv2.morphologyEx(
@@ -225,15 +249,19 @@ def segment_open_ocean(bgr: np.ndarray) -> np.ndarray:
         ocean = cv2.morphologyEx(
             ocean, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31))
         )
+        # Never let MORPH_CLOSE bridge back across glowing surf foam ribbons.
+        ocean[~not_surf] = 0
 
-        # Fill enclosed interior holes (fish shadows, reticles, small wave foam / moon spots).
+        # Fill enclosed interior holes (fish shadows, reticles, small wave foam / moon spots),
+        # but never swallow dark lacy pockets enclosed by glowing surf bands.
         inv = cv2.bitwise_not(ocean)
         num_h, lbl_h, st_h, _ = cv2.connectedComponentsWithStats(inv)
         for lbl in range(1, num_h):
             if st_h[lbl, cv2.CC_STAT_AREA] <= 28000:
                 x, y, bw, bh, _ = st_h[lbl]
                 if x > 0 and y > 0 and x + bw < fw and y + bh < fh:
-                    ocean[lbl_h == lbl] = 255
+                    if float(np.mean(~not_surf[lbl_h == lbl])) < 0.25:
+                        ocean[lbl_h == lbl] = 255
         return ocean
 
     # Clear/sunlit/night ocean has high blue purity (R/B <= 0.24, S >= 165). Under snow,

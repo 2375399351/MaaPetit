@@ -260,6 +260,33 @@ class TestGoldFishTargetFiltering(unittest.TestCase):
         self.assertLess(moves[0][0], 0)
         self.assertLess(moves[1][0], 0)
 
+    def test_glowing_blue_surf_band_excluded_from_ocean_and_fish_detection(self) -> None:
+        if not hasattr(cv_mod.cv2, "cvtColor"):
+            self.skipTest("requires real OpenCV runtime")
+        # Synthetic night coastal scene: dark wet sand on left, bright electric-blue lacy
+        # surf ribbon with dark enclosed pockets in middle, calm deep teal ocean + real
+        # dark fish shadow on right.
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[:, :340] = (50, 56, 76)  # dark wet sand
+        frame[:, 340:560] = (46, 52, 70)  # surf zone base
+        frame[:, 560:] = (116, 84, 0)  # calm deep ocean (H~98, S=255, V=116, B-G=32)
+
+        # Bright glowing blue surf band (H~104, V=225, B-G=75) with dark lacy pockets.
+        cv_mod.cv2.rectangle(frame, (360, 120), (540, 620), (225, 150, 30), -1)
+        for py in (250, 380, 490):
+            cv_mod.cv2.ellipse(frame, (450, py), (28, 18), 15, 0, 360, (70, 52, 22), -1)
+
+        # Real dark fish silhouette inside calm deep ocean on the right.
+        cv_mod.cv2.ellipse(frame, (960, 360), (42, 18), 0, 0, 360, (68, 42, 6), -1)
+
+        ocean = cv_mod.segment_open_ocean(frame)
+        fishes = cv_mod.detect_fish_shadows(frame, ocean_mask=ocean)
+
+        # Glowing surf band must not be swallowed into ocean or flagged as fish.
+        self.assertEqual(int(ocean[380, 450]), 0)
+        self.assertEqual(len(fishes), 1)
+        self.assertGreater(fishes[0].cx, 850.0)
+
 
 if __name__ == "__main__":
     unittest.main()
