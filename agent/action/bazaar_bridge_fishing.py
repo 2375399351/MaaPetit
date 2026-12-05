@@ -11,7 +11,7 @@ Unified Bridge World Coordinates (Bird's-Eye ground units, ~70 px per meter):
 
 H-Shaped 4-Spot Waypoint Loop:
 - South Bank (`yaw = 0 deg`):
-  SW Spot `(-255, -210)` <-> approach lane `y = -295` <-> SE Spot `(+285, -195)`
+  SW Spot `(-255, -210)` <-> approach lane `y = -295` <-> SE Spot `(+225, -195)` (approach `x = +175`)
   -> South Entrance `(0, -300)` -> cross bridge -> North Exit `(0, +295)` -> pure in-place 180 deg turn
 - North Bank (`yaw = 180 deg`):
   NE Spot `(+275, +235)` <-> approach lane `y = +295` <-> NW Spot `(-275, +225)`
@@ -85,7 +85,7 @@ _BANK_PLANS: tuple[dict, ...] = (
         "opposite_yaw": 180.0,
         "spots": (
             {"label": "南岸西角", "side": "left", "x": -255.0, "y": -210.0},
-            {"label": "南岸东角", "side": "right", "x": 285.0, "y": -195.0},
+            {"label": "南岸东角", "side": "right", "x": 225.0, "y": -195.0, "approach_x": 175.0},
         ),
     },
     {
@@ -588,7 +588,7 @@ class BazaarBridgeFishingAction(CustomAction):
             dur = min(0.45, max(0.18, abs(offset_x) / 860.0))
             self._hold_key_timed(adapter, "left", dur)
         else:
-            if side == "right" and st.bridge_right_x is not None and st.bridge_right_x <= 215:
+            if side == "right" and st.bridge_right_x is not None and st.bridge_right_x <= 370:
                 return
             if side == "left" and st.bridge_left_x is not None and st.bridge_left_x <= 820:
                 return
@@ -1037,6 +1037,7 @@ class BazaarBridgeFishingAction(CustomAction):
         spot_y: float,
         approach_y: float,
         bank_yaw: float,
+        approach_x: float | None = None,
     ) -> BazaarPose | None:
         """Navigate cleanly to a bridge corner spot via the bank's obstacle-free approach lane."""
         # 1. Square camera to the bank's facing yaw first so all movement is clean & predictable.
@@ -1049,18 +1050,20 @@ class BazaarBridgeFishingAction(CustomAction):
             pose = pose2
 
         # 2. If moving horizontally across the bridge entrance, step back to the approach lane first
-        #    so we cleanly bypass curved purple railings and corner planters.
+        #    so we cleanly bypass curved purple railings, corner planters, and the SE umbrella tent.
+        lane_x = spot_x if approach_x is None else approach_x
         if abs(spot_x - pose.x) > 120.0:
             if abs(pose.y) < abs(approach_y) - 35.0:
+                retreat_x = min(pose.x, 175.0) if (bank_yaw == 0.0 and pose.x > 175.0) else pose.x
                 pose2 = self._move_to_world_xy(
                     runtime,
                     adapter,
                     localizer,
-                    pose.x,
+                    retreat_x,
                     approach_y,
                     bank_yaw,
                     (pose.x, pose.y),
-                    tol_x=90.0,
+                    tol_x=45.0 if retreat_x < pose.x else 90.0,
                     tol_y=36.0,
                     allow_sprint=False,
                     max_seconds=3.5,
@@ -1072,7 +1075,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 runtime,
                 adapter,
                 localizer,
-                spot_x,
+                lane_x,
                 approach_y,
                 bank_yaw,
                 (pose.x, pose.y),
@@ -1126,17 +1129,19 @@ class BazaarBridgeFishingAction(CustomAction):
         opposite_yaw: float,
     ) -> BazaarPose | None:
         """Center at bridge entrance, walk straight to exact opposite exit, then turn 180 deg."""
-        # 1. Back cleanly into approach lane, then center on bridge entrance `(0, +-300)`.
+        # 1. Back cleanly into approach lane (angling inward from SE to clear the umbrella tent),
+        #    then center on bridge entrance `(0, +-300)`.
         if abs(pose.y) < abs(approach_y) - 35.0:
+            retreat_x = min(pose.x, 175.0) if (bank_yaw == 0.0 and pose.x > 175.0) else pose.x
             pose2 = self._move_to_world_xy(
                 runtime,
                 adapter,
                 localizer,
-                pose.x,
+                retreat_x,
                 approach_y,
                 bank_yaw,
                 (pose.x, pose.y),
-                tol_x=90.0,
+                tol_x=45.0 if retreat_x < pose.x else 90.0,
                 tol_y=36.0,
                 allow_sprint=False,
                 max_seconds=3.5,
@@ -1283,6 +1288,7 @@ class BazaarBridgeFishingAction(CustomAction):
                         spot_y=spot["y"],
                         approach_y=plan["approach_y"],
                         bank_yaw=plan["yaw"],
+                        approach_x=spot.get("approach_x"),
                     )
                     if runtime.stopped:
                         return False

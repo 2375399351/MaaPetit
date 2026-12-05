@@ -776,6 +776,7 @@ class BazaarPose:
     yaw_deg: float
     inliers: int
     keyframe: str
+    scale: float = 1.0
 
 
 def wrap_angle_deg(angle_deg: float) -> float:
@@ -880,7 +881,12 @@ class BazaarBridgeLocalizer:
             return None
         n_in = int(np.sum(inl))
         sc = float(math.hypot(M[0, 0], M[0, 1]))
-        if n_in < min_inliers or not (0.72 <= sc <= 1.38):
+        # Overhead structures (such as the South-East umbrella tent canopy) can push the
+        # third-person camera inward (~1.5-2.0x zoom), reducing query->ref BEV scale to
+        # ~0.50-0.68 while still yielding 25-40+ valid RANSAC inliers. Require slightly
+        # stronger consensus in that zoomed regime so unrelated frames stay rejected.
+        req_inliers = max(min_inliers, 14) if sc < 0.72 else min_inliers
+        if n_in < req_inliers or not (0.45 <= sc <= 1.45):
             return None
 
         qx0, qy0 = self._p_be
@@ -899,7 +905,7 @@ class BazaarBridgeLocalizer:
         # Sanity bound within the Bazaar bridge plaza neighborhood.
         if abs(wx) > 950.0 or abs(wy) > 950.0:
             return None
-        return BazaarPose(x=wx, y=wy, yaw_deg=wyaw, inliers=n_in, keyframe=name)
+        return BazaarPose(x=wx, y=wy, yaw_deg=wyaw, inliers=n_in, keyframe=name, scale=sc)
 
     def estimate_pose(
         self,
