@@ -313,6 +313,51 @@ class TestGoldFishTargetFiltering(unittest.TestCase):
         self.assertAlmostEqual(fishes[0].cx, 920.0, delta=15.0)
         self.assertAlmostEqual(fishes[0].cy, 300.0, delta=15.0)
 
+    def test_night_bright_rim_fish_detected_while_purple_surf_lace_rejected(self) -> None:
+        if not hasattr(cv_mod.cv2, "cvtColor"):
+            self.skipTest("requires real OpenCV runtime")
+        # Dark night ocean (BGR=(70, 50, 24) -> H~103, S~167, V~70) with shore grass on bottom.
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[:, :] = (70, 50, 24)
+        frame[500:, :] = (58, 108, 48)  # night grass shore
+
+        # Real underwater night fish: neutral/cyan-shifted bright Fresnel rim (H~102, V~90).
+        cv_mod.cv2.ellipse(frame, (620, 240), (24, 12), 0, 0, 360, (86, 62, 32), -1)
+        cv_mod.cv2.ellipse(frame, (620, 240), (24, 12), 0, 0, 360, (96, 70, 36), 2)
+
+        # Moonlight purple-indigo surf foam patch (H~107, dH=+4, V~94) -> must be rejected.
+        cv_mod.cv2.ellipse(frame, (920, 240), (26, 14), 0, 0, 360, (94, 56, 34), -1)
+
+        ocean = cv_mod.segment_open_ocean(frame)
+        fishes = cv_mod.detect_fish_shadows(frame, ocean_mask=ocean)
+
+        self.assertEqual(int(ocean[240, 620]), 255)
+        self.assertEqual(len(fishes), 1)
+        self.assertAlmostEqual(fishes[0].cx, 620.0, delta=15.0)
+        self.assertAlmostEqual(fishes[0].cy, 240.0, delta=15.0)
+
+    def test_peak_crimson_plum_sunset_ocean_and_inland_rejection(self) -> None:
+        if not hasattr(cv_mod.cv2, "cvtColor"):
+            self.skipTest("requires real OpenCV runtime")
+        # Peak crimson-plum sunset reflection ocean on top + red sunset beach on bottom.
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[:380, :] = (50, 54, 78)  # muted low-sat plum sunset ocean (R-B=28, S~92, V=78)
+        frame[380:, :] = (48, 62, 142)  # saturated red sunset sand (S~169, R-B=94)
+        # Cool dark fish breaking red sky glare in plum sunset ocean.
+        cv_mod.cv2.ellipse(frame, (720, 220), (30, 14), 0, 0, 360, (54, 48, 46), -1)
+
+        ocean = cv_mod.segment_open_ocean(frame)
+        fishes = cv_mod.detect_fish_shadows(frame, ocean_mask=ocean)
+
+        self.assertEqual(int(ocean[220, 720]), 255)
+        self.assertEqual(int(ocean[560, 720]), 0)  # red sand excluded
+        self.assertEqual(len(fishes), 1)
+        self.assertAlmostEqual(fishes[0].cx, 720.0, delta=15.0)
+
+        # Inland beige tiled plaza must never trigger sunset ocean segmentation.
+        plaza = np.full((720, 1280, 3), (85, 115, 135), dtype=np.uint8)
+        self.assertEqual(int(np.count_nonzero(cv_mod.segment_open_ocean(plaza))), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
