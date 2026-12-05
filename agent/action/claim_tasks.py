@@ -63,7 +63,9 @@ BAZAAR_CAP_ROI = (750, 15, 340, 65)
 BAZAAR_CARDS_ROI = (160, 320, 960, 330)
 BAZAAR_TAB_DAILY = (145, 215)
 
-FOOTPRINTS_HEADER_ROI = (30, 15, 220, 75)
+FOOTPRINTS_HEADER_ROI = (30, 15, 260, 75)
+FOOTPRINTS_HEADER_KEYWORDS = ("足迹手册", "络米足迹", "常驻")
+FOOTPRINTS_HUD_ENTRY_ROI = (900, 0, 380, 100)
 FOOTPRINTS_SIDEBAR_ROI = (40, 68, 105, 632)
 FOOTPRINTS_CARDS_ROI = (140, 100, 1030, 610)
 FOOTPRINTS_JUMP_UP_ROI = (1135, 145, 115, 105)
@@ -569,16 +571,26 @@ class ClaimFootprintsAction(CustomAction):
         runtime.log("开始执行【领取足迹手册】……")
 
         frame = runtime.capture()
-        in_fp = runtime.find_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, frame=frame) is not None
+        in_fp = runtime.find_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, frame=frame) is not None
         if not in_fp:
             opened_via_shortcut = False
-            if not runtime._use_background_input() and _is_main_hud(runtime, frame):
-                runtime.press_key(ord("L"), post_delay=0.9)
-                opened_via_shortcut = runtime.wait_for_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, timeout=2.0) is not None
+            if _is_main_hud(runtime, frame):
+                if not runtime._use_background_input():
+                    runtime.press_key(ord("L"), post_delay=0.9)
+                    opened_via_shortcut = (
+                        runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.0)
+                        is not None
+                    )
+                if not opened_via_shortcut:
+                    if runtime.click_text("络米足迹", roi=FOOTPRINTS_HUD_ENTRY_ROI, post_delay=1.0) is not None:
+                        opened_via_shortcut = (
+                            runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.5)
+                            is not None
+                        )
             if not opened_via_shortcut:
                 if _ensure_phone_open(runtime):
                     runtime.click_text("络米足迹", roi=PHONE_APPS_ROI, post_delay=1.0)
-            if runtime.wait_for_text("足迹手册", roi=FOOTPRINTS_HEADER_ROI, timeout=4.0) is None:
+            if runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=4.0) is None:
                 runtime.log("未能打开「足迹手册」，已安全返回。")
                 _finish_phone_subpage(runtime)
                 return False
@@ -600,7 +612,7 @@ class ClaimFootprintsAction(CustomAction):
             hit = runtime.find_text("领取", roi=FOOTPRINTS_CARDS_ROI, frame=frame, exact=True)
             if hit is not None:
                 runtime.click_box(hit.box, post_delay=0.75)
-                _dismiss_reward_popup(runtime, ("足迹手册",), FOOTPRINTS_HEADER_ROI)
+                _dismiss_reward_popup(runtime, FOOTPRINTS_HEADER_KEYWORDS, FOOTPRINTS_HEADER_ROI)
                 claimed += 1
                 consecutive_jumps = 0
                 scroll_steps = 0
