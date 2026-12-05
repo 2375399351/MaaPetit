@@ -446,7 +446,8 @@ class CoastalFishingAction(CustomAction):
                     break
                 if detector.detect(after) is None:
                     runtime.sleep(0.35)
-                    break
+                    if detector.detect(runtime.capture()) is None:
+                        break
             if record_harvest and caught_name is None:
                 self._record_catch_ocr(runtime, harvest_counts)
             return ("caught", eats_added)

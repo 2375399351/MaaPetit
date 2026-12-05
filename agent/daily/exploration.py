@@ -645,6 +645,8 @@ class Exploration(Runtime):
     TYPING_COOLDOWN = 0.30
     TEARDROP_COOLDOWN = 0.48
     CHOICE_COOLDOWN = 0.48
+    CLOSING_LINE_GUARD = 1.0
+    TYPING_RETRY_GUARD = 1.2
 
     def __init__(self, context):
         super().__init__(context)
@@ -669,6 +671,19 @@ class Exploration(Runtime):
         if prev is None or curr is None:
             return True
         return float(np.abs(prev - curr).mean()) >= 3.5
+
+    @staticmethod
+    def _bubble_text_changed(prev: np.ndarray | None, curr: np.ndarray | None) -> bool:
+        """Detect text changes inside the opaque cream bubble, including short 1-line pages.
+
+        A single short line occupies only ~1.5-2.5% of the bubble interior, so replacing
+        Page 1 with a different 1-line Page 2 can produce a whole-box mean diff of ~2.5
+        (< 3.5) while still shifting dozens of local grid cells sharply (>= 12 gray levels).
+        """
+        if prev is None or curr is None:
+            return True
+        diff = np.abs(prev - curr)
+        return float(diff.mean()) >= 3.5 or int(np.count_nonzero(diff >= 12)) >= 6
 
     def _feature_enabled(self, node: str, default: bool = True) -> bool:
         params = node_action_params(self.context, node)
@@ -1014,7 +1029,9 @@ class Exploration(Runtime):
         eat_cooldown_until = 0.0
         last_dialogue_seen_at = 0.0
         last_teardrop_sig: np.ndarray | None = None
+        last_teardrop_at = 0.0
         typing_acted_sig: np.ndarray | None = None
+        typing_acted_at = 0.0
         bg_key_stall_count = 0
         bg_key_last_sig: np.ndarray | None = None
         bg_use_click_fallback = False
@@ -1034,7 +1051,7 @@ class Exploration(Runtime):
         def _loop() -> bool:
             nonlocal advances, pickups, reels, eats, jumps, catches, bugs, rhythm_runs, eat_stall_streak
             nonlocal last_eat_at, eat_cooldown_until, last_dialogue_seen_at
-            nonlocal last_teardrop_sig, typing_acted_sig
+            nonlocal last_teardrop_sig, last_teardrop_at, typing_acted_sig, typing_acted_at
             nonlocal bg_key_stall_count, bg_key_last_sig, bg_use_click_fallback
             while not self.stopped:
                 if not adapter.window_alive():
@@ -1127,18 +1144,23 @@ class Exploration(Runtime):
                     acted = False
                     if hit is None:
                         last_teardrop_sig = None
+                        last_teardrop_at = 0.0
                         typing_acted_sig = None
+                        typing_acted_at = 0.0
                         bg_key_stall_count = 0
                         bg_key_last_sig = None
                         bg_use_click_fallback = False
                         _reset_choice_cache()
                     elif not self.stopped and adapter.window_alive():
                         dialogue_active_now = True
-                        last_dialogue_seen_at = wall_time.monotonic()
+                        now_d = wall_time.monotonic()
+                        last_dialogue_seen_at = now_d
                         is_fg = adapter.foreground()
                         if hit.kind == "choice":
                             last_teardrop_sig = None
+                            last_teardrop_at = 0.0
                             typing_acted_sig = None
+                            typing_acted_at = 0.0
                             should_pick = (
                                 choice_mode == "first"
                                 or (choice_mode == "single" and hit.choice_count == 1)
@@ -1161,7 +1183,7 @@ class Exploration(Runtime):
                             _reset_choice_cache()
                             sig = self._bubble_text_sig(frame)
                             if not is_fg and not bg_use_click_fallback and binding.kind == "key":
-                                if bg_key_last_sig is not None and not self._sig_changed(bg_key_last_sig, sig):
+                                if bg_key_last_sig is not None and not self._bubble_text_changed(bg_key_last_sig, sig):
                                     bg_key_stall_count += 1
                                     if bg_key_stall_count >= 2:
                                         bg_use_click_fallback = True
@@ -1176,7 +1198,9 @@ class Exploration(Runtime):
                                 bg_key_stall_count = 0
                                 bg_key_last_sig = None
                             last_teardrop_sig = sig
+                            last_teardrop_at = now_d
                             typing_acted_sig = None
+                            typing_acted_at = 0.0
                             acted = self._advance_dialogue(
                                 adapter,
                                 is_fg,
@@ -1188,11 +1212,13 @@ class Exploration(Runtime):
                             sig = self._bubble_text_sig(frame)
                             is_closing_same_line = (
                                 last_teardrop_sig is not None
-                                and not self._sig_changed(last_teardrop_sig, sig)
+                                and (now_d - last_teardrop_at) < self.CLOSING_LINE_GUARD
+                                and not self._bubble_text_changed(last_teardrop_sig, sig)
                             )
                             already_sped = (
                                 typing_acted_sig is not None
-                                and not self._sig_changed(typing_acted_sig, sig)
+                                and (now_d - typing_acted_at) < self.TYPING_RETRY_GUARD
+                                and not self._bubble_text_changed(typing_acted_sig, sig)
                             )
                             if not is_closing_same_line and not already_sped:
                                 acted = self._advance_dialogue(
@@ -1202,7 +1228,9 @@ class Exploration(Runtime):
                                 )
                                 if acted:
                                     typing_acted_sig = sig
+                                    typing_acted_at = now_d
                                     last_teardrop_sig = None
+                                    last_teardrop_at = 0.0
                                     schedule.cooldowns["dialogue"] = self.TYPING_COOLDOWN
                         if acted:
                             advances += 1
