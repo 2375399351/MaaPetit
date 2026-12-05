@@ -507,6 +507,19 @@ class BazaarBridgeFishingAction(CustomAction):
         ok = self._strafe_to_bridge_anchor(runtime, adapter, side)
         if runtime.stopped:
             return False
+        if not ok:
+            # If the bridge is still visible (e.g. spent time squaring yaw during strafe),
+            # square yaw once and give one brief finish-up strafe before giving up.
+            st_retry = analyze_bazaar_bridge(runtime.capture())
+            if st_retry.bridge_visible:
+                self._align_yaw_to_bridge(runtime, adapter, center_bridge=False, max_steps=5)
+                if runtime.stopped:
+                    return False
+                ok = self._strafe_to_bridge_anchor(runtime, adapter, side, max_seconds=3.0)
+                if runtime.stopped:
+                    return False
+            if not ok:
+                return False
         self._approach_curb(runtime, adapter)
         if runtime.stopped:
             return False
@@ -523,7 +536,7 @@ class BazaarBridgeFishingAction(CustomAction):
             self._hold_key_timed(adapter, "right", 0.22)
             self._hold_key_timed(adapter, "forward", 0.16)
         self._pitch_to_top_down(runtime, adapter, steps=2, dy_step=160)
-        return ok
+        return True
 
     def _micro_slide_for_fish(
         self,
@@ -645,16 +658,17 @@ class BazaarBridgeFishingAction(CustomAction):
         if runtime.stopped:
             return False
 
-        # Rotate camera ~180 deg and lock ONLY when facing the bridge squarely with canal water
-        # visible on BOTH left and right sides (impossible at 90 deg sideways along the bank!).
+        # Rotate camera ~180 deg and lock ONLY when the bridge has swept all the way to screen
+        # center (cx <= 690) with balanced canal water on BOTH sides — rotating clockwise (+dx)
+        # brings the bridge in from the right, so stopping at cx <= 820 would stop ~35 deg early!
         def _is_true_bridge_front(s: BazaarBridgeState) -> bool:
             return (
                 s.bridge_visible
-                and s.bridge_area >= 35000
+                and s.bridge_area >= 42000
                 and s.bridge_cx is not None
-                and 460.0 <= s.bridge_cx <= 820.0
-                and s.water_left_ratio >= 0.04
-                and s.water_right_ratio >= 0.04
+                and 540.0 <= s.bridge_cx <= 690.0
+                and s.water_left_ratio >= 0.08
+                and s.water_right_ratio >= 0.08
             )
 
         runtime.sleep(0.08)
@@ -668,7 +682,7 @@ class BazaarBridgeFishingAction(CustomAction):
 
         locked = False
         squish_recovered = False
-        for _ in range(28):
+        for _ in range(30):
             if runtime.stopped:
                 return False
             adapter.check()
@@ -684,7 +698,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 not squish_recovered
                 and st.top_edge_bridge_px >= 2500
                 and st.top_edge_bridge_cx is not None
-                and 400.0 <= st.top_edge_bridge_cx <= 880.0
+                and 460.0 <= st.top_edge_bridge_cx <= 760.0
             ):
                 squish_recovered = True
                 err_top = st.top_edge_bridge_cx - 640.0
@@ -701,7 +715,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 if _is_true_bridge_front(st_after):
                     locked = True
                     break
-            relative_camera(runtime.controller, 130, 0)
+            relative_camera(runtime.controller, 125, 0)
             runtime.sleep(0.065)
 
         self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=180)
@@ -1075,6 +1089,7 @@ class BazaarBridgeFishingAction(CustomAction):
             if aim_res.status == "cancelled":
                 skip_zones.append((target.cx, target.cy, task_time.monotonic() + 7.5))
                 consecutive_misses += 1
+                runtime.sleep(0.35)
                 if consecutive_misses >= 3:
                     return ("done", catches_added, casts_added, eats_added)
                 continue
