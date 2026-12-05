@@ -80,7 +80,7 @@ class BazaarBridgeState:
     bridge_bottom_y: int | None
     bridge_area: int
     bridge_bottom_only: bool
-    bridge_tilt_x: float
+    bridge_heading_deg: float  # >0: turn camera right (+dx); <0: turn camera left (-dx)
     water_left_ratio: float
     water_right_ratio: float
     side_water_left: float
@@ -234,11 +234,10 @@ def analyze_bazaar_bridge(
         )
         bot_px = int(np.count_nonzero(bot_purple))
         bridge_bottom_only = (
-            (bot_px >= 6000 or bottom_area >= 6000)
-            and water_left < 0.03
-            and water_right < 0.03
-            and side_water_left < 0.05
-            and side_water_right < 0.05
+            (bot_px >= 4500 or bottom_area >= 4500)
+            and water_left < 0.04
+            and water_right < 0.04
+            and min(side_water_left, side_water_right) < 0.05
         )
         return BazaarBridgeState(
             bridge_visible=False,
@@ -249,7 +248,7 @@ def analyze_bazaar_bridge(
             bridge_bottom_y=None,
             bridge_area=0,
             bridge_bottom_only=bridge_bottom_only,
-            bridge_tilt_x=0.0,
+            bridge_heading_deg=0.0,
             water_left_ratio=water_left,
             water_right_ratio=water_right,
             side_water_left=side_water_left,
@@ -266,19 +265,11 @@ def analyze_bazaar_bridge(
     # so top-edge side wings or right-corner HUD never skew the geometric centerline.
     row_lefts: list[int] = []
     row_rights: list[int] = []
-    top_mids: list[float] = []
-    bot_mids: list[float] = []
     for yy in range(max(120, int(y0) + 10), min(int(y1) - 10, 430), 10):
         xs = np.nonzero(main[yy, :])[0]
         if xs.size >= 40:
-            lx, rx = int(xs[0]), int(xs[-1])
-            row_lefts.append(lx)
-            row_rights.append(rx)
-            mid = 0.5 * (lx + rx)
-            if yy <= 220:
-                top_mids.append(mid)
-            elif yy >= 260:
-                bot_mids.append(mid)
+            row_lefts.append(int(xs[0]))
+            row_rights.append(int(xs[-1]))
 
     bridge_left_x = int(np.percentile(row_lefts, 15)) if row_lefts else int(x0)
     bridge_right_x = int(np.percentile(row_rights, 85)) if row_rights else x1
@@ -287,18 +278,50 @@ def analyze_bazaar_bridge(
     else:
         bridge_cx = 0.5 * (x0 + x1)
 
-    tilt_x = (
-        float(np.median(top_mids)) - float(np.median(bot_mids))
-        if (len(top_mids) >= 2 and len(bot_mids) >= 2)
-        else 0.0
-    )
-
     on_bridge = (
         int(area) >= 115000
         and y1 >= 520
         and side_water_left >= 0.20
         and side_water_right >= 0.20
     )
+
+    # Compute uninvertable signed heading error in degrees (>0: turn camera RIGHT; <0: turn LEFT).
+    heading_deg = 0.0
+    if on_bridge:
+        # On the arched deck, fit left and right side railings independently across middle rows
+        # so even steep yaw angles stay monotonic without clipping bias.
+        ly, lx, ry, rx = [], [], [], []
+        for yy in range(160, min(y1 - 20, 580), 12):
+            xs = np.nonzero(main[yy, :])[0]
+            if xs.size >= 80:
+                if 35 < int(xs[0]) < 900:
+                    ly.append(float(yy))
+                    lx.append(float(xs[0]))
+                if 380 < int(xs[-1]) < w - 35:
+                    ry.append(float(yy))
+                    rx.append(float(xs[-1]))
+        slopes: list[float] = []
+        if len(ly) >= 6:
+            slopes.append(float(np.polyfit(ly, lx, 1)[0]))
+        if len(ry) >= 6:
+            slopes.append(float(np.polyfit(ry, rx, 1)[0]))
+        if slopes:
+            heading_deg = float(np.degrees(np.arctan(-float(np.mean(slopes)))))
+    elif int(bw) >= 220:
+        # At bridge entrance, fit the horizontal bottom stair/railing contour y = m * x + c.
+        # When yawed right (bridge rotates CCW), left drops & right lifts -> m < 0 -> turn left.
+        col_xs: list[float] = []
+        col_ys: list[float] = []
+        x_start = max(20, int(x0 + 0.15 * bw))
+        x_end = min(w - 20, int(x0 + 0.85 * bw))
+        for xx in range(x_start, x_end, 12):
+            ys = np.nonzero(main[int(y0) : min(h, y1 + 5), xx])[0]
+            if ys.size >= 15:
+                col_xs.append(float(xx))
+                col_ys.append(float(int(y0) + int(ys[-1])))
+        if len(col_xs) >= 6:
+            m_slope = float(np.polyfit(col_xs, col_ys, 1)[0])
+            heading_deg = float(np.degrees(np.arctan(m_slope)))
 
     return BazaarBridgeState(
         bridge_visible=True,
@@ -309,7 +332,7 @@ def analyze_bazaar_bridge(
         bridge_bottom_y=y1,
         bridge_area=int(area),
         bridge_bottom_only=False,
-        bridge_tilt_x=tilt_x,
+        bridge_heading_deg=heading_deg,
         water_left_ratio=water_left,
         water_right_ratio=water_right,
         side_water_left=side_water_left,
