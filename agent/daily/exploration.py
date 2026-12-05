@@ -528,6 +528,7 @@ class Exploration(Runtime):
     FISHING_COOLDOWN = 0.80
     AUTO_EAT_INTERVAL = 0.80
     AUTO_EAT_COOLDOWN = 2.80
+    AUTO_EAT_GUARD = 1.50
     AUTO_JUMP_INTERVAL = 0.10
     AUTO_JUMP_COOLDOWN = 0.55
     AUTO_CATCH_INTERVAL = 0.08
@@ -803,6 +804,8 @@ class Exploration(Runtime):
         catches = 0
         bugs = 0
         eat_stall_streak = 0
+        last_eat_at = 0.0
+        eat_cooldown_until = 0.0
         last_dialogue_seen_at = 0.0
         last_teardrop_sig: np.ndarray | None = None
         typing_acted_sig: np.ndarray | None = None
@@ -811,7 +814,8 @@ class Exploration(Runtime):
         bg_use_click_fallback = False
 
         def _loop() -> bool:
-            nonlocal advances, pickups, reels, eats, jumps, catches, bugs, eat_stall_streak, last_dialogue_seen_at
+            nonlocal advances, pickups, reels, eats, jumps, catches, bugs, eat_stall_streak
+            nonlocal last_eat_at, eat_cooldown_until, last_dialogue_seen_at
             nonlocal last_teardrop_sig, typing_acted_sig
             nonlocal bg_key_stall_count, bg_key_last_sig, bg_use_click_fallback
             while not self.stopped:
@@ -937,6 +941,48 @@ class Exploration(Runtime):
                                 )
                     schedule.checked("dialogue", wall_time.monotonic(), acted=acted)
 
+                # Priority: check zero-stamina auto-eat BEFORE stamina-consuming tools
+                # (fishing / tongs / bug net) so zero hunger always eats first instead of
+                # triggering tool actions or interrupting the eating animation.
+                stamina_tool_due = any(
+                    name in due for name in ("fishing", "auto_catch", "auto_bug")
+                )
+                eat_blocks_stamina_tools = False
+                if self._food_vision is not None and ("auto_eat" in due or stamina_tool_due):
+                    eat_acted = False
+                    now_e = wall_time.monotonic()
+                    in_dialogue_guard = dialogue_active_now or (now_e - last_dialogue_seen_at) < 0.60
+                    in_eat_anim = last_eat_at > 0.0 and (now_e - last_eat_at) < self.AUTO_EAT_GUARD
+                    if in_eat_anim:
+                        eat_blocks_stamina_tools = True
+                    if not in_dialogue_guard and frame is not None and adapter.foreground() and not self.stopped:
+                        food_st = self._food_vision.inspect(frame)
+                        if food_st.should_eat:
+                            if now_e >= eat_cooldown_until:
+                                eat_acted = bool(self.controller.post_click_key(VK_Z).wait().succeeded)
+                                if eat_acted:
+                                    eats += 1
+                                    eat_stall_streak += 1
+                                    last_eat_at = wall_time.monotonic()
+                                    cooldown = (
+                                        8.0 if eat_stall_streak >= 2 else self.AUTO_EAT_COOLDOWN
+                                    )
+                                    eat_cooldown_until = last_eat_at + cooldown
+                                    schedule.cooldowns["auto_eat"] = cooldown
+                                    eat_blocks_stamina_tools = True
+                                    if eats == 1 or eats % 10 == 0:
+                                        self.log(
+                                            f"自动吃食物已触发 {eats} 次（饥饿值为 0，已按 Z）。",
+                                            detail=True,
+                                        )
+                            elif eat_stall_streak < 2:
+                                eat_blocks_stamina_tools = True
+                        elif not in_eat_anim:
+                            eat_stall_streak = 0
+                            schedule.cooldowns["auto_eat"] = self.AUTO_EAT_COOLDOWN
+                    if "auto_eat" in due or eat_acted:
+                        schedule.checked("auto_eat", wall_time.monotonic(), acted=eat_acted)
+
                 if "fishing" in due and self._fishing_vision is not None:
                     fishing_acted = False
                     can_reel_now = adapter.foreground() or (
@@ -944,6 +990,7 @@ class Exploration(Runtime):
                     )
                     if (
                         not dialogue_active_now
+                        and not eat_blocks_stamina_tools
                         and frame is not None
                         and can_reel_now
                         and not self.stopped
@@ -988,30 +1035,6 @@ class Exploration(Runtime):
                                         )
                     schedule.checked("pickup", wall_time.monotonic(), acted=pickup_acted)
 
-                if "auto_eat" in due and self._food_vision is not None:
-                    eat_acted = False
-                    now_e = wall_time.monotonic()
-                    in_dialogue_guard = dialogue_active_now or (now_e - last_dialogue_seen_at) < 0.60
-                    if not in_dialogue_guard and frame is not None and adapter.foreground() and not self.stopped:
-                        food_st = self._food_vision.inspect(frame)
-                        if food_st.should_eat:
-                            eat_acted = bool(self.controller.post_click_key(VK_Z).wait().succeeded)
-                            if eat_acted:
-                                eats += 1
-                                eat_stall_streak += 1
-                                schedule.cooldowns["auto_eat"] = (
-                                    8.0 if eat_stall_streak >= 2 else self.AUTO_EAT_COOLDOWN
-                                )
-                                if eats == 1 or eats % 10 == 0:
-                                    self.log(
-                                        f"自动吃食物已触发 {eats} 次（饥饿值为 0，已按 Z）。",
-                                        detail=True,
-                                    )
-                        else:
-                            eat_stall_streak = 0
-                            schedule.cooldowns["auto_eat"] = self.AUTO_EAT_COOLDOWN
-                    schedule.checked("auto_eat", wall_time.monotonic(), acted=eat_acted)
-
                 if "auto_jump" in due and has_jump_prompt is not None:
                     jump_acted = False
                     now_j = wall_time.monotonic()
@@ -1035,7 +1058,13 @@ class Exploration(Runtime):
                     catch_acted = False
                     now_c = wall_time.monotonic()
                     in_dialogue_guard = dialogue_active_now or (now_c - last_dialogue_seen_at) < 0.55
-                    if not in_dialogue_guard and frame is not None and adapter.foreground() and not self.stopped:
+                    if (
+                        not in_dialogue_guard
+                        and not eat_blocks_stamina_tools
+                        and frame is not None
+                        and adapter.foreground()
+                        and not self.stopped
+                    ):
                         c_hit = self._tongs_vision.detect(frame)
                         if c_hit is not None and adapter.foreground() and not self.stopped:
                             catch_acted = adapter.click_mouse(0, seconds=0.05)
@@ -1052,7 +1081,13 @@ class Exploration(Runtime):
                     bug_acted = False
                     now_b = wall_time.monotonic()
                     in_dialogue_guard = dialogue_active_now or (now_b - last_dialogue_seen_at) < 0.55
-                    if not in_dialogue_guard and frame is not None and adapter.foreground() and not self.stopped:
+                    if (
+                        not in_dialogue_guard
+                        and not eat_blocks_stamina_tools
+                        and frame is not None
+                        and adapter.foreground()
+                        and not self.stopped
+                    ):
                         b_hit = self._bug_vision.detect(frame)
                         if b_hit is not None and adapter.foreground() and not self.stopped:
                             bug_acted = adapter.click_mouse(0, seconds=0.05)
