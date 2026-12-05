@@ -913,13 +913,16 @@ class BazaarBridgeFishingAction(CustomAction):
                 runtime.sleep(0.22)
                 fishes1 = detect_bazaar_canal_fish(runtime.capture(), active_side=side)
 
-            # Prefer fish inside the calibrated maximum cast ellipse (or bring laterally-offset
-            # fish into the cast arc via curb-side micro-slide); skip unreachable far-wall fish
-            # since the opposite bank will catch them effortlessly on the next half-cycle.
+            # Only target fish in the reachable near half of the canal (skip far-half fish whose
+            # vertical distance alone exceeds the calibrated cast arc — crossing the bridge puts
+            # them right in front of our feet on the opposite bank).
+            def _depth_reachable(fish: FishShadow) -> bool:
+                return bazaar_cast_ellipse_ratio(640.0, fish.cy) <= 1.12
+
             candidates = [
                 f
                 for f in fishes1
-                if f.cy >= 136.0
+                if _depth_reachable(f)
                 and f.dist_to_player <= 540.0
                 and not any(math.hypot(f.cx - sx, f.cy - sy) <= 75.0 for sx, sy, _ in skip_zones)
             ]
@@ -932,13 +935,13 @@ class BazaarBridgeFishingAction(CustomAction):
                 )
             )
             if not candidates:
-                runtime.log(f"{spot_label}当前无可抛竿鱼影，切换下一个点位。", detail=True)
+                runtime.log(f"{spot_label}当前近半河道无可抛竿鱼影，切换下一个点位。", detail=True)
                 return ("done", catches_added, casts_added, eats_added)
 
             target = candidates[0]
             # Micro-slide along the stone curb if the fish lies near/outside the lateral edge of
             # the cast ellipse, then refresh target coordinates before holding LMB.
-            if bazaar_cast_ellipse_ratio(target.cx, target.cy) > 0.95 and abs(target.cx - 640.0) > 175.0:
+            if bazaar_cast_ellipse_ratio(target.cx, target.cy) > 0.95 and abs(target.cx - 640.0) > 165.0:
                 self._micro_slide_for_fish(runtime, adapter, side, target)
                 if runtime.stopped:
                     return ("stopped", catches_added, casts_added, eats_added)
@@ -946,15 +949,15 @@ class BazaarBridgeFishingAction(CustomAction):
                 refreshed = [
                     f
                     for f in refreshed
-                    if f.cy >= 136.0
-                    and bazaar_cast_ellipse_ratio(f.cx, f.cy) <= 1.18
+                    if _depth_reachable(f)
+                    and bazaar_cast_ellipse_ratio(f.cx, f.cy) <= 1.14
                     and not any(math.hypot(f.cx - sx, f.cy - sy) <= 75.0 for sx, sy, _ in skip_zones)
                 ]
                 if not refreshed:
                     continue
                 target = refreshed[0]
-            elif bazaar_cast_ellipse_ratio(target.cx, target.cy) > 1.18:
-                # Directly ahead yet beyond max cast arc (hugging far wall) -> leave for opposite bank.
+            elif bazaar_cast_ellipse_ratio(target.cx, target.cy) > 1.14:
+                # Still outside the calibrated cast arc -> leave for opposite bank.
                 skip_zones.append((target.cx, target.cy, task_time.monotonic() + 10.0))
                 continue
 

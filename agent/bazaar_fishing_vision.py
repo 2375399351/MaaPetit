@@ -31,12 +31,13 @@ from coastal_vision import FishShadow, PLAYER_SCREEN_CENTER
 BAZAAR_RED_LINE_ROI = (80, 95, 1120, 460)
 
 # Calibrated from live maximum-cast-arc screenshots at the Galactic Bazaar canal curb:
-# In normal top-down view (player feet near (640, 445), canal depth ~250 px), the castable
-# ellipse reaches ~96% of the canal depth straight ahead (R_y ~ 285 px) and ~365 px laterally
-# along the curb before requiring a curb-side micro-slide.
+# Under oblique top-down perspective, the maximum cast arc covers roughly the near half of
+# the canal (~232 px center reach + ~16 px outer lock halo = 248 px vertically from player
+# feet (640, 445), and ~345 px laterally along the curb). Fish in the far half of the canal
+# are skipped from this bank and caught cleanly at close range after crossing the bridge.
 BAZAAR_CAST_ORIGIN = (640.0, 445.0)
-BAZAAR_CAST_RX = 365.0
-BAZAAR_CAST_RY = 285.0
+BAZAAR_CAST_RX = 345.0
+BAZAAR_CAST_RY = 248.0
 
 
 def measure_far_wall_bottom_y(bgr: np.ndarray, water_mask: np.ndarray | None = None) -> float | None:
@@ -431,8 +432,10 @@ def detect_bazaar_canal_fish(
     fish_px = cv2.morphologyEx(
         fish_px, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     )
+    # 19x19 grouping bridges a glowing white cast reticle line crossing over a fish body
+    # without merging distinct fish silhouettes.
     grouped = cv2.dilate(
-        fish_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+        fish_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
     )
     nf, lf, stf, _ = cv2.connectedComponentsWithStats(grouped)
 
@@ -464,7 +467,7 @@ def detect_bazaar_canal_fish(
         peak_dv = float(np.percentile(v_drop[y + ys, x + xs], 90))
         med_dh = float(np.median(h_teal[y + ys, x + xs]))
         med_v = float(np.median(vv[y + ys, x + xs]))
-        if peak_dv < 24.0 or med_dh < 1.4 or med_dh > 5.0:
+        if peak_dv < 24.0 or med_dh < 1.4 or med_dh > 4.4:
             continue
 
         pad_r = max(24, int(max(bw, bh) * 0.55) + 10)
@@ -490,6 +493,20 @@ def detect_bazaar_canal_fish(
                 is_gold=False,
             )
         )
+
+    # Merge small split tail/fin fragments (e.g. a glowing white reticle ring crossing over
+    # a fish body during aiming) back into their adjacent primary fish silhouette.
+    if len(candidates) > 1:
+        candidates.sort(key=lambda c: c.area_px, reverse=True)
+        merged_dark: list[FishShadow] = []
+        for cand in candidates:
+            if cand.area_px < 220 and any(
+                float(np.hypot(cand.cx - keep.cx, cand.cy - keep.cy)) <= 65.0
+                for keep in merged_dark
+            ):
+                continue
+            merged_dark.append(cand)
+        candidates = merged_dark
 
     # Secondary branch: glowing gold-rimmed high-quality fish inside the cool royal-blue canal.
     rb_diff = r - b
