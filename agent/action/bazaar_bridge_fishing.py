@@ -363,7 +363,7 @@ class BazaarBridgeFishingAction(CustomAction):
         adapter: ForegroundInput,
         target: str,
         *,
-        max_seconds: float = 4.6,
+        max_seconds: float = 3.2,
     ) -> bool:
         """Closed-loop horizontal strafe using the visible bridge deck as geometric reference.
 
@@ -418,6 +418,7 @@ class BazaarBridgeFishingAction(CustomAction):
         active_b = None
         prev_frame = runtime.capture()
         stall_ticks = 0
+        lost_bridge_ticks = 0
         dodges = 0
 
         try:
@@ -425,6 +426,13 @@ class BazaarBridgeFishingAction(CustomAction):
                 adapter.check()
                 frame = runtime.capture()
                 st = analyze_bazaar_bridge(frame)
+                if not st.bridge_visible:
+                    lost_bridge_ticks += 1
+                    if lost_bridge_ticks >= 7:
+                        break
+                else:
+                    lost_bridge_ticks = 0
+
                 desired = _choose_dir(st)
                 if desired is None:
                     return True
@@ -567,13 +575,13 @@ class BazaarBridgeFishingAction(CustomAction):
                 if st.on_bridge:
                     saw_on_bridge = True
 
-                # Stop IMMEDIATELY the moment the bridge deck drops behind the player's shoulders
-                # (top_y >= 310 or bridge_visible=False) and upper canal water vanishes so we halt
-                # right at the foot of the exit stairs without marching toward the cafe building.
+                # Stop as soon as the bridge deck drops behind the player (top_y >= 370 or
+                # bridge_visible=False) and upper canal water vanishes so we halt cleanly on the
+                # flat terrace right off the exit stairs without marching into the cafe building.
                 bridge_behind = (
                     st.bridge_bottom_only
                     or (not st.bridge_visible)
-                    or (st.bridge_top_y is not None and st.bridge_top_y >= 310)
+                    or (st.bridge_top_y is not None and st.bridge_top_y >= 370)
                 )
                 no_upper_water = st.water_left_ratio < 0.04 and st.water_right_ratio < 0.04
                 if (saw_on_bridge or elapsed >= 1.6) and bridge_behind and no_upper_water:
@@ -612,34 +620,48 @@ class BazaarBridgeFishingAction(CustomAction):
         if runtime.stopped:
             return False
 
-        # Rotate camera ~180 deg and visually lock onto the bridge entrance ahead.
+        # Rotate camera ~180 deg and lock ONLY when facing the bridge squarely with canal water
+        # visible on BOTH left and right sides (impossible at 90 deg sideways along the bank!).
+        def _is_true_bridge_front(s: BazaarBridgeState) -> bool:
+            return (
+                s.bridge_visible
+                and s.bridge_area >= 35000
+                and s.bridge_cx is not None
+                and 460.0 <= s.bridge_cx <= 820.0
+                and s.water_left_ratio >= 0.04
+                and s.water_right_ratio >= 0.04
+            )
+
         runtime.sleep(0.08)
-        for _ in range(5):
+        # Sweep past the first ~110-130 deg rapidly before scanning for the 180-deg bridge front.
+        for _ in range(7):
             if runtime.stopped:
                 return False
             adapter.check()
             relative_camera(runtime.controller, 210, 0)
-            runtime.sleep(0.05)
+            runtime.sleep(0.045)
 
         locked = False
-        for _ in range(26):
+        squish_recovered = False
+        for _ in range(28):
             if runtime.stopped:
                 return False
             adapter.check()
             frame = runtime.capture()
             st = analyze_bazaar_bridge(frame)
-            if (
-                st.bridge_visible
-                and st.bridge_area >= 18000
-                and st.bridge_cx is not None
-                and 360.0 <= st.bridge_cx <= 920.0
-            ):
+            if _is_true_bridge_front(st):
                 locked = True
                 break
             # Recovery if a building behind the player (e.g. Wild Coffee) pushed the third-person
             # camera close in so only the purple bridge rail peeks at the very top edge:
             # step forward toward the bridge to clear the building wall and restore camera zoom.
-            if st.top_edge_bridge_px >= 2500 and st.top_edge_bridge_cx is not None:
+            if (
+                not squish_recovered
+                and st.top_edge_bridge_px >= 2500
+                and st.top_edge_bridge_cx is not None
+                and 400.0 <= st.top_edge_bridge_cx <= 880.0
+            ):
+                squish_recovered = True
                 err_top = st.top_edge_bridge_cx - 640.0
                 if abs(err_top) > 55.0:
                     relative_camera(
@@ -651,10 +673,10 @@ class BazaarBridgeFishingAction(CustomAction):
                 self._hold_key_timed(adapter, "forward", 0.55)
                 self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=180)
                 st_after = analyze_bazaar_bridge(runtime.capture())
-                if st_after.bridge_visible and st_after.bridge_area >= 18000:
+                if _is_true_bridge_front(st_after):
                     locked = True
                     break
-            relative_camera(runtime.controller, 140, 0)
+            relative_camera(runtime.controller, 130, 0)
             runtime.sleep(0.065)
 
         self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=180)
@@ -1135,9 +1157,12 @@ class BazaarBridgeFishingAction(CustomAction):
                 if not skip_left:
                     if not already_at_left:
                         runtime.log(f"前往 {bank_tag}左桥角钓点（保留右侧桥面参照）……", detail=True)
-                        self._move_to_corner_spot(runtime, adapter, "left")
+                        moved_l = self._move_to_corner_spot(runtime, adapter, "left")
                         if runtime.stopped:
                             return False
+                        if not moved_l:
+                            runtime.log(f"前往 {bank_tag}左桥角时丢失拱桥参照，街市绕桥钓鱼安全停止。")
+                            break
                     else:
                         self._approach_curb(runtime, adapter)
                     status, c_add, cast_add, eat_add = self._fish_current_spot(
@@ -1169,9 +1194,12 @@ class BazaarBridgeFishingAction(CustomAction):
                 # 2. Right corner spot on current bank.
                 if not already_at_right:
                     runtime.log(f"前往 {bank_tag}右桥角钓点（保留左侧桥面参照）……", detail=True)
-                    self._move_to_corner_spot(runtime, adapter, "right")
+                    moved_r = self._move_to_corner_spot(runtime, adapter, "right")
                     if runtime.stopped:
                         return False
+                    if not moved_r:
+                        runtime.log(f"前往 {bank_tag}右桥角时丢失拱桥参照，街市绕桥钓鱼安全停止。")
+                        break
                 else:
                     self._approach_curb(runtime, adapter)
                 status, c_add, cast_add, eat_add = self._fish_current_spot(
