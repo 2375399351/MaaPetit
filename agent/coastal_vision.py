@@ -970,6 +970,8 @@ def aim_and_cast_reticle(
     fallback_hold_s: float = 0.35,
     timeout_s: float = 4.5,
     target_quality: str = "all",
+    fish_detector=None,
+    cancel_direction: str | None = None,
 ) -> AimResult:
     """Hold Left Mouse Button and closed-loop steer the cast reticle onto a fish until solid HIT.
 
@@ -1057,8 +1059,11 @@ def aim_and_cast_reticle(
 
             # Refresh visible open-water fish shadows & estimate 2D swimming velocity on static camera.
             if not sweeping:
-                ocean = segment_open_ocean(frame)
-                all_fishes = detect_fish_shadows(frame, ocean_mask=ocean)
+                if fish_detector is not None:
+                    all_fishes = fish_detector(frame)
+                else:
+                    ocean = segment_open_ocean(frame)
+                    all_fishes = detect_fish_shadows(frame, ocean_mask=ocean)
                 fishes = select_fish_shadows(all_fishes, quality_policy)
                 if fishes:
                     if target_x is not None and target_y is not None:
@@ -1282,11 +1287,15 @@ def aim_and_cast_reticle(
         if not hit_cast:
             if strict:
                 # Drag reticle onto dry land (`red`) before release so unreachable casts cancel cleanly.
-                land_dir = 1 if ocean_side == "left" else -1
+                if cancel_direction == "down":
+                    cancel_dx, cancel_dy = 0, 240
+                else:
+                    land_dir = 1 if ocean_side == "left" else -1
+                    cancel_dx, cancel_dy = land_dir * 520, 0
                 for _ in range(4):
                     if runtime.stopped:
                         return AimResult("stopped", last_frame, drop_xy)
-                    relative_camera(runtime.controller, land_dir * 520, 0)
+                    relative_camera(runtime.controller, cancel_dx, cancel_dy)
                     runtime.sleep(0.07)
                     chk = runtime.capture()
                     last_frame = chk

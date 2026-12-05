@@ -1,0 +1,537 @@
+"""Registration-free OpenCV vision helpers for Galactic Bazaar H-shaped bridge fishing.
+
+Optimized specifically for the arched blue-gold canal bridge in 《星布谷地》星空街市
+(`Scene 13`) under maximum top-down camera pitch (`最低视角`) with part of the bridge
+deck retained in frame as a stable geometric reference:
+
+1. `segment_bazaar_canal`: Segments the uniform royal-blue artificial canal water
+   (`R <= 22`, `S >= 190`, `H in [92, 110]`), filling interior fish/reticle holes.
+2. `segment_bazaar_bridge`: Segments the periwinkle-indigo bridge mosaic tiles, curved
+   railings, and stair risers (`H in [112, 123]`, `R >= 48`), completely disjoint from
+   both the canal water and the plaza stone tiles.
+3. `analyze_bazaar_bridge`: Extracts closed-loop visual-servoing landmarks — bridge edge
+   anchors (`bridge_left_x` / `bridge_right_x` / `bridge_cx`), yaw tilt, crossing state,
+   and stone curb distance (`curb_water_y`) — enabling drift-free H-shaped 4-spot patrol.
+4. `detect_bazaar_canal_fish`: Detects 3D canal fish meshes via their teal hue shift
+   (`water_h_med - H >= 1.4`) and luminance drop (`peak_dv >= 24`) relative to the
+   uncontaminated canal-floor water baseline, plus a gold-rimmed fish branch, while
+   physically rejecting pool-floor cast shadows, far wall seams, and bridge arch piers.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from coastal_vision import FishShadow, PLAYER_SCREEN_CENTER
+
+
+# Bazaar top-down red-line bounds (canal water spans y ~ 95..460 across the upper half).
+BAZAAR_RED_LINE_ROI = (80, 95, 1120, 460)
+
+
+@dataclass(frozen=True)
+class BazaarBridgeState:
+    bridge_visible: bool
+    bridge_left_x: int | None
+    bridge_right_x: int | None
+    bridge_cx: float | None
+    bridge_top_y: int | None
+    bridge_bottom_y: int | None
+    bridge_area: int
+    bridge_bottom_only: bool
+    bridge_tilt_x: float
+    water_left_ratio: float
+    water_right_ratio: float
+    side_water_left: float
+    side_water_right: float
+    curb_water_y: float | None
+    on_bridge: bool
+
+
+def build_bazaar_hud_mask(h: int, w: int) -> np.ndarray:
+    """Mask static HUD corners in 1280x720 Galactic Bazaar without clipping canal fish."""
+    hud = np.zeros((h, w), dtype=np.uint8)
+    hud[:92, :] = 255
+    # Left memo panel ends around y=226, x=202; keep y>=228 open so far-left canal fish stay visible.
+    hud[:226, :204] = 255
+    hud[615:, :215] = 255
+    hud[520:, 960:] = 255
+    return hud
+
+
+def segment_bazaar_canal(bgr: np.ndarray) -> np.ndarray:
+    """Return binary uint8 mask (0/255) of Galactic Bazaar canal water."""
+    h, w = bgr.shape[:2]
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    hh = hsv[:, :, 0]
+    ss = hsv[:, :, 1]
+    vv = hsv[:, :, 2]
+    rr = bgr[:, :, 2]
+
+    raw = (
+        (hh >= 92)
+        & (hh <= 110)
+        & (ss >= 190)
+        & (rr <= 22)
+        & (vv >= 48)
+    ).astype(np.uint8) * 255
+    raw[:72, :] = 0
+    raw = cv2.morphologyEx(
+        raw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    )
+
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(raw)
+    water = np.zeros_like(raw)
+    for lbl in range(1, num):
+        if stats[lbl, cv2.CC_STAT_AREA] >= 5500:
+            water[labels == lbl] = 255
+
+    water = cv2.morphologyEx(
+        water, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+    )
+
+    # Fill enclosed interior holes (fish shadows, gold rims, cast reticles).
+    inv = cv2.bitwise_not(water)
+    num_h, lbl_h, st_h, _ = cv2.connectedComponentsWithStats(inv)
+    for lbl in range(1, num_h):
+        x, y, bw, bh, area = st_h[lbl]
+        if area <= 22000 and x > 0 and y > 0 and x + bw < w and y + bh < h:
+            water[lbl_h == lbl] = 255
+    return water
+
+
+def segment_bazaar_bridge(bgr: np.ndarray) -> np.ndarray:
+    """Return binary uint8 mask (0/255) of the arched purple-blue Bazaar bridge deck & railings."""
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    hh = hsv[:, :, 0]
+    ss = hsv[:, :, 1]
+    vv = hsv[:, :, 2]
+    rr = bgr[:, :, 2]
+
+    # Periwinkle-indigo bridge tiles, railings, and stair risers have distinct H in [112, 123]
+    # with substantial red channel (R >= 48), cleanly separated from canal water (H<=109, R<=22)
+    # and stone plaza tiles (S <= 65 or warm terracotta H < 30).
+    raw = (
+        (hh >= 112)
+        & (hh <= 123)
+        & (ss >= 68)
+        & (ss <= 208)
+        & (vv >= 142)
+        & (rr >= 48)
+    ).astype(np.uint8) * 255
+    raw[:85, :] = 0
+    raw = cv2.morphologyEx(
+        raw, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
+    )
+    raw = cv2.morphologyEx(
+        raw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    )
+
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(raw)
+    bridge = np.zeros_like(raw)
+    for lbl in range(1, num):
+        x, y, bw, bh, area = stats[lbl]
+        if area >= 6000:
+            # Reject small bottom-left UNO card table or bottom-right carpet edges when they
+            # sit exclusively below y=450 and are much smaller than the bridge arch.
+            if y >= 470 and area < 15000:
+                continue
+            bridge[labels == lbl] = 255
+    return bridge
+
+
+def analyze_bazaar_bridge(
+    bgr: np.ndarray,
+    *,
+    water_mask: np.ndarray | None = None,
+    bridge_mask: np.ndarray | None = None,
+) -> BazaarBridgeState:
+    """Compute bridge reference bounds, curb distance, and crossing state."""
+    water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
+    bridge = segment_bazaar_bridge(bgr) if bridge_mask is None else bridge_mask
+
+    h, w = bgr.shape[:2]
+    mid_x = w // 2
+    w_top = water[90:430, :]
+    water_left = float(np.mean(w_top[:, :mid_x] > 0))
+    water_right = float(np.mean(w_top[:, mid_x:] > 0))
+    side_water_left = float(np.mean(water[220:640, :280] > 0))
+    side_water_right = float(np.mean(water[220:640, w - 280 :] > 0))
+
+    # Measure stone curb distance directly ahead of player (bottom edge of canal water at x in [520, 760]).
+    center_w_ys: list[int] = []
+    for xx in range(520, 761, 15):
+        ys = np.nonzero(water[90:460, xx])[0]
+        if ys.size >= 20:
+            center_w_ys.append(90 + int(ys[-1]))
+    curb_water_y = float(np.median(center_w_ys)) if len(center_w_ys) >= 4 else None
+
+    # Find the primary bridge component touching the upper/mid viewport (y < 460).
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(bridge)
+    upper_lbl = -1
+    upper_area = 0
+    bottom_area = 0
+    for lbl in range(1, num):
+        x, y, bw, bh, area = stats[lbl]
+        if y < 440 and area >= 10000:
+            if area > upper_area:
+                upper_area = int(area)
+                upper_lbl = lbl
+        elif y >= 450 and area >= 4000:
+            bottom_area += int(area)
+
+    if upper_lbl < 0:
+        # Check raw bottom-band purple bridge railings directly (for bridge-exit detection as in Img 6).
+        hsv = cv2.cvtColor(bgr[480:, 200 : w - 200], cv2.COLOR_BGR2HSV)
+        bot_purple = (
+            (hsv[:, :, 0] >= 112)
+            & (hsv[:, :, 0] <= 123)
+            & (hsv[:, :, 1] >= 68)
+            & (hsv[:, :, 1] <= 208)
+            & (hsv[:, :, 2] >= 142)
+            & (bgr[480:, 200 : w - 200, 2] >= 48)
+        )
+        bot_px = int(np.count_nonzero(bot_purple))
+        bridge_bottom_only = (
+            (bot_px >= 6000 or bottom_area >= 6000)
+            and water_left < 0.03
+            and water_right < 0.03
+            and side_water_left < 0.05
+            and side_water_right < 0.05
+        )
+        return BazaarBridgeState(
+            bridge_visible=False,
+            bridge_left_x=None,
+            bridge_right_x=None,
+            bridge_cx=None,
+            bridge_top_y=None,
+            bridge_bottom_y=None,
+            bridge_area=0,
+            bridge_bottom_only=bridge_bottom_only,
+            bridge_tilt_x=0.0,
+            water_left_ratio=water_left,
+            water_right_ratio=water_right,
+            side_water_left=side_water_left,
+            side_water_right=side_water_right,
+            curb_water_y=curb_water_y,
+            on_bridge=False,
+        )
+
+    main = (labels == upper_lbl).astype(np.uint8) * 255
+    x0, y0, bw, bh, area = stats[upper_lbl]
+    x1, y1 = int(x0 + bw), int(y0 + bh)
+
+    # Measure clean railing left/right edges across the main deck band (y in [130, 420])
+    # so top-edge side wings or right-corner HUD never skew the geometric centerline.
+    row_lefts: list[int] = []
+    row_rights: list[int] = []
+    top_mids: list[float] = []
+    bot_mids: list[float] = []
+    for yy in range(max(120, int(y0) + 10), min(int(y1) - 10, 430), 10):
+        xs = np.nonzero(main[yy, :])[0]
+        if xs.size >= 40:
+            lx, rx = int(xs[0]), int(xs[-1])
+            row_lefts.append(lx)
+            row_rights.append(rx)
+            mid = 0.5 * (lx + rx)
+            if yy <= 220:
+                top_mids.append(mid)
+            elif yy >= 260:
+                bot_mids.append(mid)
+
+    bridge_left_x = int(np.percentile(row_lefts, 15)) if row_lefts else int(x0)
+    bridge_right_x = int(np.percentile(row_rights, 85)) if row_rights else x1
+    if row_lefts and row_rights:
+        bridge_cx = float(np.median([0.5 * (l + r) for l, r in zip(row_lefts, row_rights)]))
+    else:
+        bridge_cx = 0.5 * (x0 + x1)
+
+    tilt_x = (
+        float(np.median(top_mids)) - float(np.median(bot_mids))
+        if (len(top_mids) >= 2 and len(bot_mids) >= 2)
+        else 0.0
+    )
+
+    on_bridge = (
+        int(area) >= 115000
+        and y1 >= 520
+        and side_water_left >= 0.20
+        and side_water_right >= 0.20
+    )
+
+    return BazaarBridgeState(
+        bridge_visible=True,
+        bridge_left_x=bridge_left_x,
+        bridge_right_x=bridge_right_x,
+        bridge_cx=bridge_cx,
+        bridge_top_y=int(y0),
+        bridge_bottom_y=y1,
+        bridge_area=int(area),
+        bridge_bottom_only=False,
+        bridge_tilt_x=tilt_x,
+        water_left_ratio=water_left,
+        water_right_ratio=water_right,
+        side_water_left=side_water_left,
+        side_water_right=side_water_right,
+        curb_water_y=curb_water_y,
+        on_bridge=on_bridge,
+    )
+
+
+def detect_bazaar_canal_fish(
+    bgr: np.ndarray,
+    *,
+    water_mask: np.ndarray | None = None,
+    bridge_mask: np.ndarray | None = None,
+    active_side: str | None = None,
+    player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER,
+) -> list[FishShadow]:
+    """Detect 3D fish meshes (and gold-rimmed fish) in the Galactic Bazaar canal.
+
+    Uses physical invariants verified on the artificial royal-blue canal:
+    - Canal floor water is uniform royal-blue (`H ~ 100..101`, `S ~ 255`, `R ~ 0`, `V ~ 135..155`).
+    - Real 3D fish meshes drop sharply in luminance (`peak_dv >= 24`, surrounding 25th-percentile
+      margin `>= 16`) AND shift toward teal (`water_h_med - H in [1.4, 5.0]`), which physically
+      separates them from directional sun shadows projected onto the pool floor (`dH <= 0.5`,
+      `dv <= 24`) and shaded pool wall corners (`dH ~ 0`).
+    - Bridge arch support piers (`y <= 150` within `92 px` of the bridge arch) are excluded.
+    - When `active_side` is `"left"` (bridge on right) or `"right"` (bridge on left), fish on the
+      opposite side of the bridge railing are filtered out.
+    """
+    h, w = bgr.shape[:2]
+    water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
+    bridge = segment_bazaar_bridge(bgr) if bridge_mask is None else bridge_mask
+
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    hh = hsv[:, :, 0].astype(np.float32)
+    ss = hsv[:, :, 1].astype(np.float32)
+    vv = hsv[:, :, 2].astype(np.float32)
+    b = bgr[:, :, 0].astype(np.float32)
+    g = bgr[:, :, 1].astype(np.float32)
+    r = bgr[:, :, 2].astype(np.float32)
+
+    # Uncontaminated canal-floor water baseline (excludes bright cobalt vertical walls H>=104, V>=162).
+    floor_water = (
+        (water > 0)
+        & (vv >= 105.0)
+        & (vv <= 165.0)
+        & (hh >= 97.5)
+        & (hh <= 104.0)
+    )
+    if int(np.count_nonzero(floor_water)) < 2000:
+        return []
+    water_h_med = float(np.median(hh[floor_water]))
+    water_v_med = float(np.median(vv[floor_water]))
+
+    w_f = floor_water.astype(np.float32)
+    den = cv2.GaussianBlur(w_f, (0, 0), sigmaX=28.0, sigmaY=28.0)
+    bg_v = np.where(
+        den > 0.05,
+        cv2.GaussianBlur(vv * w_f, (0, 0), sigmaX=28.0, sigmaY=28.0) / np.maximum(den, 1e-4),
+        water_v_med,
+    )
+    v_drop = bg_v - vv
+    h_teal = water_h_med - hh
+
+    hud = build_bazaar_hud_mask(h, w)
+    dist_water_edge = cv2.distanceTransform(water, cv2.DIST_L2, 5)
+    if int(np.count_nonzero(bridge)) > 0:
+        dist_bridge = cv2.distanceTransform(cv2.bitwise_not(bridge), cv2.DIST_L2, 5)
+    else:
+        dist_bridge = np.full((h, w), 999.0, dtype=np.float32)
+
+    # Exclude bridge structure clearance (24px) and the vertical arch support piers under the
+    # bridge overhang along the far underwater wall (y <= 152 within 92px of the bridge arch).
+    arch_pier_zone = np.zeros((h, w), dtype=bool)
+    arch_pier_zone[:152, :] = dist_bridge[:152, :] <= 92.0
+
+    search_u8 = (
+        (dist_water_edge >= 6.0)
+        & (dist_bridge >= 24.0)
+        & (~arch_pier_zone)
+        & (hud == 0)
+    ).astype(np.uint8) * 255
+    # Exclude player head/body and fixed own-nickname strip directly above the player's hat
+    # (keep y >= 332 open outside the head circle so near-curb fish beside the player stay visible).
+    px_i, py_i = int(round(player_xy[0])), int(round(player_xy[1]))
+    cv2.circle(search_u8, (px_i, py_i), 56, 0, -1)
+    search_u8[max(0, py_i - 128) : max(0, py_i - 90), max(0, px_i - 72) : min(w, px_i + 72)] = 0
+    search_u8[480:, :] = 0
+
+    # Restrict to the active side of the bridge when fishing at a corner spot.
+    bridge_state = analyze_bazaar_bridge(bgr, water_mask=water, bridge_mask=bridge) if active_side else None
+    if bridge_state is not None and bridge_state.bridge_visible:
+        if active_side == "left" and bridge_state.bridge_left_x is not None:
+            cut_x = max(0, bridge_state.bridge_left_x - 16)
+            search_u8[:, cut_x:] = 0
+        elif active_side == "right" and bridge_state.bridge_right_x is not None:
+            cut_x = min(w, bridge_state.bridge_right_x + 16)
+            search_u8[:, :cut_x] = 0
+
+    search = search_u8 > 0
+
+    fish_px = (
+        search
+        & (v_drop >= 14.0)
+        & (h_teal >= 1.0)
+        & (hh >= water_h_med - 6.0)
+        & (hh <= water_h_med - 1.0)
+        & (ss >= 195.0)
+        & (r <= 18.0)
+    ).astype(np.uint8) * 255
+    fish_px = cv2.morphologyEx(
+        fish_px, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    )
+    grouped = cv2.dilate(
+        fish_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    )
+    nf, lf, stf, _ = cv2.connectedComponentsWithStats(grouped)
+
+    ring_th = np.linspace(0.0, 2.0 * np.pi, 24, endpoint=False, dtype=np.float32)
+    rcos = np.cos(ring_th)
+    rsin = np.sin(ring_th)
+    px0, py0 = player_xy
+
+    candidates: list[FishShadow] = []
+    for lbl in range(1, nf):
+        x, y, bw, bh, _ = stf[lbl]
+        if max(bw, bh) > 195 or min(bw, bh) < 12:
+            continue
+        sub = (fish_px[y : y + bh, x : x + bw] > 0) & (lf[y : y + bh, x : x + bw] == lbl)
+        raw_px = int(np.sum(sub))
+        if raw_px < 55 or raw_px > 4500:
+            continue
+        # Reject dark anti-aliased halos around floating multiplayer nickname text over water.
+        box_r = r[y : y + bh, x : x + bw]
+        box_g = g[y : y + bh, x : x + bw]
+        box_v = vv[y : y + bh, x : x + bw]
+        if int(np.count_nonzero((box_r >= 155.0) & (box_g >= 155.0) & (box_v >= 195.0))) >= 12:
+            continue
+        ys, xs = np.nonzero(sub)
+        cx = x + float(np.mean(xs))
+        cy = y + float(np.mean(ys))
+        peak_dv = float(np.percentile(v_drop[y + ys, x + xs], 90))
+        med_dh = float(np.median(h_teal[y + ys, x + xs]))
+        med_v = float(np.median(vv[y + ys, x + xs]))
+        if peak_dv < 24.0 or med_dh < 1.4 or med_dh > 5.0:
+            continue
+
+        pad_r = max(24, int(max(bw, bh) * 0.55) + 10)
+        rxs = np.clip(np.round(cx + pad_r * rcos).astype(int), 0, w - 1)
+        rys = np.clip(np.round(cy + pad_r * rsin).astype(int), 0, h - 1)
+        water_ring = water[rys, rxs] > 0
+        if float(np.mean(water_ring)) < 0.55:
+            continue
+        ring_vs = vv[rys[water_ring], rxs[water_ring]]
+        dv_p25 = float(np.percentile(ring_vs, 25)) - med_v
+        if dv_p25 < 16.0:
+            continue
+
+        dist = float(np.hypot(cx - px0, cy - py0))
+        candidates.append(
+            FishShadow(
+                cx=cx,
+                cy=cy,
+                area_px=raw_px,
+                peak_contrast=peak_dv,
+                box=(int(x), int(y), int(bw), int(bh)),
+                dist_to_player=dist,
+                is_gold=False,
+            )
+        )
+
+    # Secondary branch: glowing gold-rimmed high-quality fish inside the cool royal-blue canal.
+    rb_diff = r - b
+    gb_diff = g - b
+    gold_px = (
+        search
+        & (hh >= 10.0)
+        & (hh <= 56.0)
+        & (ss >= 22.0)
+        & (vv >= np.maximum(bg_v + 24.0, 145.0))
+        & (rb_diff >= 8.0)
+        & (gb_diff >= 12.0)
+    ).astype(np.uint8) * 255
+    if int(np.count_nonzero(gold_px)) >= 36:
+        gold_grouped = cv2.dilate(
+            gold_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
+        )
+        gn, gl, gst, _ = cv2.connectedComponentsWithStats(gold_grouped)
+        for lbl in range(1, gn):
+            x, y, bw, bh, _ = gst[lbl]
+            if max(bw, bh) > 200:
+                continue
+            sub = (gold_px[y : y + bh, x : x + bw] > 0) & (gl[y : y + bh, x : x + bw] == lbl)
+            raw_px = int(np.sum(sub))
+            if raw_px < 36 or raw_px > 4200:
+                continue
+            ys, xs = np.nonzero(sub)
+            cx = x + float(np.mean(xs))
+            cy = y + float(np.mean(ys))
+            peak_gold = float(np.percentile(rb_diff[y + ys, x + xs], 90))
+            peak_gb = float(np.percentile(gb_diff[y + ys, x + xs], 90))
+            if peak_gold < 22.0 or peak_gb < 28.0:
+                continue
+            pad_r = max(28, int(max(bw, bh) * 0.58) + 12)
+            rxs = np.clip(np.round(cx + pad_r * rcos).astype(int), 0, w - 1)
+            rys = np.clip(np.round(cy + pad_r * rsin).astype(int), 0, h - 1)
+            if float(np.mean(water[rys, rxs] > 0)) < 0.65:
+                continue
+            if float(np.mean(rb_diff[rys, rxs])) > -30.0:
+                continue
+            merged = False
+            for idx, existing in enumerate(candidates):
+                if float(np.hypot(existing.cx - cx, existing.cy - cy)) <= 45.0:
+                    ex0, ey0, ebw, ebh = existing.box
+                    nx0 = min(ex0, int(x))
+                    ny0 = min(ey0, int(y))
+                    nx1 = max(ex0 + ebw, int(x + bw))
+                    ny1 = max(ey0 + ebh, int(y + bh))
+                    candidates[idx] = FishShadow(
+                        cx=existing.cx,
+                        cy=existing.cy,
+                        area_px=existing.area_px + raw_px,
+                        peak_contrast=max(existing.peak_contrast, peak_gold),
+                        box=(nx0, ny0, nx1 - nx0, ny1 - ny0),
+                        dist_to_player=existing.dist_to_player,
+                        is_gold=True,
+                    )
+                    merged = True
+                    break
+            if not merged:
+                dist = float(np.hypot(cx - px0, cy - py0))
+                candidates.append(
+                    FishShadow(
+                        cx=cx,
+                        cy=cy,
+                        area_px=raw_px,
+                        peak_contrast=peak_gold,
+                        box=(int(x), int(y), int(bw), int(bh)),
+                        dist_to_player=dist,
+                        is_gold=True,
+                    )
+                )
+
+    # Prefer gold-rimmed fish first, then closest & easiest to cast cleanly.
+    candidates.sort(
+        key=lambda c: (0 if c.is_gold else 1, c.dist_to_player - min(c.area_px, 1600) * 0.03)
+    )
+    return candidates
+
+
+def bazaar_scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:
+    """Measure static plaza/bridge ground translation between consecutive frames."""
+    if prev is None or prev.shape != curr.shape:
+        return 99.0
+    p_roi = prev[140:590, 220:1060]
+    c_roi = curr[140:590, 220:1060]
+    hsv = cv2.cvtColor(c_roi, cv2.COLOR_BGR2HSV)
+    # Exclude canal water (high saturation pure blue) and player center box.
+    non_water = ~((hsv[:, :, 0] >= 92) & (hsv[:, :, 0] <= 110) & (hsv[:, :, 1] >= 190))
+    non_water[190:360, 340:500] = False
+    diff = cv2.absdiff(p_roi, c_roi).mean(axis=2)
+    if int(np.count_nonzero(non_water)) >= 3000:
+        return float(np.mean(diff[non_water]))
+    return float(np.mean(diff))

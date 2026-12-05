@@ -1,0 +1,1167 @@
+"""H-shaped 4-spot Galactic Bazaar bridge patrol auto-fishing for 《星布谷地》(Petit Planet).
+
+Workflow (symmetric half-cycles forming an H-shaped loop around the arched canal bridge):
+1. Startup & camera lock:
+   - Auto-equip fishing rod via Tab tool wheel if needed.
+   - Push camera pitch all the way down to maximum top-down angle (`最低视角`) so part of
+     the arched purple-blue bridge deck stays visible in frame as a geometric reference.
+   - Detect initial pose (bridge center, left corner spot, or right corner spot) so the user
+     can start cleanly from the bridge entrance or any of the 4 corner spots.
+2. Symmetric bank half-cycle (repeats identically on South bank and North bank):
+   - Left Corner Spot (bridge deck anchored on right edge, `bridge_left_x ~ 875..960`):
+     Walk flush to the white stone curb (`curb_water_y ~ 372+`), scan the canal with
+     `detect_bazaar_canal_fish`, micro-slide along the curb if a fish sits near the far side,
+     closed-loop aim the cast reticle until solid `hit` (`aim_and_cast_reticle`), reel in
+     with red-line guard, and keep catching until all reachable fish at the spot are cleared.
+   - Lateral Bank Crossing -> Right Corner Spot:
+     Step back cleanly past the curved bridge railing & corner planter (`curb_water_y <= 300`),
+     strafe right across the bridge entrance until the bridge deck anchors on the left edge
+     (`bridge_right_x ~ 290..385`), walk flush to the stone curb, and clear all visible fish.
+   - Bridge Crossing (the H crossbar) -> Opposite Bank:
+     Step back from curb, center on the bridge entrance (`bridge_cx ~ 635`), align camera yaw
+     perpendicular to the bridge axis, walk straight across the arched bridge deck while
+     keeping centered, detect bridge exit (`bridge_bottom_only`), execute a visual-locked
+     180-degree camera turn back onto the bridge entrance, and begin the mirror half-cycle.
+3. Safety & stamina guards:
+   - Reuse `FoodVision` zero-hunger auto-eat (`[Z]`), bag-full OCR stop guard, catch harvest
+     OCR summary, and obstacle-dodge backsteps if multiplayer avatars/NPCs block the path.
+"""
+from __future__ import annotations
+
+from collections import Counter
+import math
+
+from maa.custom_action import CustomAction
+
+from bazaar_fishing_vision import (
+    BAZAAR_RED_LINE_ROI,
+    BazaarBridgeState,
+    analyze_bazaar_bridge,
+    bazaar_scene_motion,
+    detect_bazaar_canal_fish,
+)
+from client_config import parse_custom_param
+from coastal_vision import CoastalVision, FishShadow, aim_and_cast_reticle
+from daily.exploration import DialogueDetector
+from daily.runtime import Runtime
+from fishing_vision import (
+    BAG_FULL_KEYWORDS,
+    BiteHit,
+    CATCH_TOAST_ROI,
+    CENTER_TOAST_ROI,
+    DIALOGUE_TEXT_ROI,
+    FishingVision,
+    MAX_EAT_ATTEMPTS,
+    NO_STAMINA_KEYWORDS,
+    REJECT_CAST_KEYWORDS,
+    ensure_fishing_rod_equipped,
+    extract_catch_name,
+    format_harvest_summary,
+    run_reel_loop,
+)
+from food_vision import FoodVision, VK_Z
+from navigation.controller import ForegroundInput, relative_camera
+from registration import agent_action
+from task_control import task_time
+
+
+_MAX_CATCHES_PER_SPOT = 8
+
+
+@agent_action("maapetit.bazaar_bridge_fishing")
+class BazaarBridgeFishingAction(CustomAction):
+    """Autonomous H-shaped 4-spot fishing patrol around the Galactic Bazaar canal bridge."""
+
+    @staticmethod
+    def _is_zero_hunger(food_vision: FoodVision, frame) -> bool:
+        if not food_vision.ready:
+            return False
+        st = food_vision.inspect(frame)
+        return st.hud_visible and st.hunger_zero
+
+    def _record_catch_ocr(
+        self,
+        runtime: Runtime,
+        counts: Counter[str],
+        *,
+        dialogue_frame=None,
+    ) -> str | None:
+        if dialogue_frame is not None:
+            d_hits = runtime.ocr(roi=DIALOGUE_TEXT_ROI, frame=dialogue_frame)
+            name = extract_catch_name((h.text for h in d_hits), dialogue_only=True)
+            if name:
+                counts[name] += 1
+                return name
+        toast_frame = runtime.capture()
+        t_hits = runtime.ocr(roi=CATCH_TOAST_ROI, frame=toast_frame)
+        name = extract_catch_name(h.text for h in t_hits)
+        if name:
+            counts[name] += 1
+            return name
+        return None
+
+    def _ensure_stamina(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        food_vision: FoodVision,
+        frame,
+        *,
+        auto_eat: bool,
+    ) -> tuple[bool, int, object]:
+        if not food_vision.ready:
+            return (True, 0, frame)
+        food_st = food_vision.inspect(frame)
+        if not (food_st.hud_visible and food_st.hunger_zero):
+            return (True, 0, frame)
+
+        adapter.release()
+        if not auto_eat:
+            runtime.log("检测到饥饿值为 0 且未开启自动吃食物，街市绕桥钓鱼安全停止。")
+            return (False, 0, frame)
+        if not food_st.food_configured:
+            runtime.log("检测到饥饿值为 0，但快捷栏未配置食物，街市绕桥钓鱼安全停止。")
+            return (False, 0, frame)
+
+        latest = frame
+        for attempt in range(1, MAX_EAT_ATTEMPTS + 1):
+            if runtime.stopped:
+                return (False, 0, latest)
+            runtime.press_key(VK_Z, post_delay=1.45)
+            latest = runtime.capture()
+            if not self._is_zero_hunger(food_vision, latest):
+                runtime.log("检测到饥饿值为 0，已自动按 Z 补充食物。", detail=True)
+                return (True, 1, latest)
+            if attempt >= MAX_EAT_ATTEMPTS:
+                runtime.log("连续 2 次按 Z 后饥饿值仍为 0（餐食已耗尽或处于冷却），街市绕桥钓鱼安全停止。")
+        return (False, 0, latest)
+
+    def _try_fallback_eat(
+        self,
+        runtime: Runtime,
+        food_vision: FoodVision,
+        ref_frame,
+        *,
+        auto_eat: bool,
+        reason: str,
+    ) -> tuple[bool, bool]:
+        if not auto_eat:
+            runtime.log(f"{reason}，街市绕桥钓鱼安全停止。")
+            return (False, False)
+        st_now = food_vision.inspect(ref_frame) if food_vision.ready else None
+        if st_now is not None and st_now.hud_visible and not st_now.food_configured:
+            runtime.log("检测到角色没有力气且快捷栏未配置食物，街市绕桥钓鱼安全停止。")
+            return (False, False)
+        runtime.press_key(VK_Z, post_delay=1.45)
+        after_eat = runtime.capture()
+        ate_ok = not self._is_zero_hunger(food_vision, after_eat)
+        return (True, ate_ok)
+
+    def _pitch_to_top_down(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        *,
+        steps: int = 7,
+        dy_step: int = 200,
+    ) -> None:
+        """Push third-person camera pitch smoothly down to the maximum top-down angle."""
+        adapter.check()
+        for _ in range(steps):
+            if runtime.stopped:
+                return
+            relative_camera(runtime.controller, 0, dy_step)
+            runtime.sleep(0.03)
+        runtime.sleep(0.10)
+
+    def _hold_key_timed(
+        self,
+        adapter: ForegroundInput,
+        binding_name: str,
+        seconds: float,
+    ) -> None:
+        if seconds <= 0.0:
+            return
+        adapter.check()
+        b = adapter.bindings.get(binding_name)
+        adapter._down(b)
+        try:
+            adapter.wait(seconds, restore=False)
+        finally:
+            adapter._up(b)
+
+    def _step_back_from_curb(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        *,
+        target_curb_y: float = 300.0,
+        target_bridge_by: int = 415,
+        max_seconds: float = 1.05,
+    ) -> BazaarBridgeState:
+        """Back slightly away from the stone curb to clear curved bridge railings & corner planters."""
+        adapter.release()
+        back_b = adapter.bindings.get("backward")
+        start = task_time.monotonic()
+        prev_frame = runtime.capture()
+        st = analyze_bazaar_bridge(prev_frame)
+        if (st.curb_water_y is not None and st.curb_water_y <= target_curb_y) or (
+            st.curb_water_y is None
+            and st.bridge_bottom_y is not None
+            and st.bridge_bottom_y <= target_bridge_by
+        ):
+            return st
+
+        stall_ticks = 0
+        adapter._down(back_b)
+        try:
+            while (task_time.monotonic() - start) < max_seconds and not runtime.stopped:
+                adapter.check()
+                runtime.sleep(0.08)
+                frame = runtime.capture()
+                st = analyze_bazaar_bridge(frame)
+                elapsed = task_time.monotonic() - start
+                if st.curb_water_y is not None and st.curb_water_y <= target_curb_y:
+                    break
+                if (
+                    st.curb_water_y is None
+                    and st.bridge_bottom_y is not None
+                    and st.bridge_bottom_y <= target_bridge_by
+                ):
+                    break
+                if elapsed >= 0.30:
+                    motion = bazaar_scene_motion(prev_frame, frame)
+                    if motion < 1.25:
+                        stall_ticks += 1
+                        if stall_ticks >= 4:
+                            break
+                    else:
+                        stall_ticks = 0
+                prev_frame = frame
+        finally:
+            adapter._up(back_b)
+        runtime.sleep(0.08)
+        return analyze_bazaar_bridge(runtime.capture())
+
+    def _approach_curb(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        *,
+        target_curb_y: float = 372.0,
+        max_seconds: float = 1.35,
+    ) -> BazaarBridgeState:
+        """Walk gently forward up to the white stone curb so the character faces into the canal."""
+        adapter.release()
+        fwd_b = adapter.bindings.get("forward")
+        start = task_time.monotonic()
+        prev_frame = runtime.capture()
+        st = analyze_bazaar_bridge(prev_frame)
+        if st.curb_water_y is not None and st.curb_water_y >= target_curb_y:
+            # Brief tap forward so character body turns squarely toward the canal after strafing.
+            self._hold_key_timed(adapter, "forward", 0.14)
+            runtime.sleep(0.08)
+            return analyze_bazaar_bridge(runtime.capture())
+
+        stall_ticks = 0
+        adapter._down(fwd_b)
+        try:
+            while (task_time.monotonic() - start) < max_seconds and not runtime.stopped:
+                adapter.check()
+                runtime.sleep(0.08)
+                frame = runtime.capture()
+                st = analyze_bazaar_bridge(frame)
+                elapsed = task_time.monotonic() - start
+                if st.curb_water_y is not None and st.curb_water_y >= target_curb_y:
+                    break
+                if elapsed >= 0.28:
+                    motion = bazaar_scene_motion(prev_frame, frame)
+                    if motion < 1.15:
+                        stall_ticks += 1
+                        if stall_ticks >= 3:
+                            break
+                    else:
+                        stall_ticks = 0
+                prev_frame = frame
+        finally:
+            adapter._up(fwd_b)
+        runtime.sleep(0.10)
+        return analyze_bazaar_bridge(runtime.capture())
+
+    def _align_yaw_to_bridge(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        *,
+        max_steps: int = 6,
+    ) -> BazaarBridgeState:
+        """Nudge camera yaw gently at bridge center so the bridge deck sits squarely ahead."""
+        adapter.release()
+        st = analyze_bazaar_bridge(runtime.capture())
+        for _ in range(max_steps):
+            if runtime.stopped or not st.bridge_visible or st.bridge_cx is None:
+                break
+            err_cx = st.bridge_cx - 635.0
+            if abs(err_cx) <= 45.0 and abs(st.bridge_tilt_x) <= 22.0:
+                break
+            # Combine centerline offset with deck tilt to square up perpendicularly to the bridge.
+            yaw_dx = int(max(-150, min(150, round(err_cx * 0.25 + st.bridge_tilt_x * 1.1))))
+            if abs(yaw_dx) < 18:
+                break
+            adapter.check()
+            relative_camera(runtime.controller, yaw_dx, 0)
+            runtime.sleep(0.09)
+            st = analyze_bazaar_bridge(runtime.capture())
+        self._pitch_to_top_down(runtime, adapter, steps=2, dy_step=160)
+        return analyze_bazaar_bridge(runtime.capture())
+
+    def _acquire_bridge_startup(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+    ) -> tuple[bool, str]:
+        """Locate the arched bridge at startup and infer initial pose (`center | left | right`)."""
+        st = analyze_bazaar_bridge(runtime.capture())
+        if not st.bridge_visible or st.bridge_area < 32000:
+            # User may be facing slightly away from the bridge; sweep up to 360 deg to find it.
+            for _ in range(18):
+                if runtime.stopped:
+                    return (False, "center")
+                adapter.check()
+                relative_camera(runtime.controller, 210, 0)
+                runtime.sleep(0.10)
+                st = analyze_bazaar_bridge(runtime.capture())
+                if st.bridge_visible and st.bridge_area >= 40000 and st.bridge_cx is not None:
+                    if 220 <= st.bridge_cx <= 1060:
+                        break
+            self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=180)
+            st = analyze_bazaar_bridge(runtime.capture())
+
+        if not st.bridge_visible or st.bridge_area < 28000:
+            return (False, "center")
+
+        # Recognize if the user already started directly at one of the corner fishing spots.
+        if (
+            st.bridge_left_x is not None
+            and st.bridge_left_x >= 760
+            and st.water_left_ratio >= 0.35
+        ):
+            return (True, "left")
+        if (
+            st.bridge_right_x is not None
+            and st.bridge_right_x <= 460
+            and st.water_right_ratio >= 0.35
+        ):
+            return (True, "right")
+        return (True, "center")
+
+    def _strafe_to_bridge_anchor(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        target: str,
+        *,
+        max_seconds: float = 4.6,
+    ) -> bool:
+        """Closed-loop horizontal strafe using the visible bridge deck as geometric reference.
+
+        Targets:
+        - `"left"`: Left corner spot (`bridge_left_x >= 875`, keeping bridge on right ~28%).
+        - `"right"`: Right corner spot (`bridge_right_x <= 385`, keeping bridge on left ~28%).
+        - `"center"`: Bridge entrance center (`575 <= bridge_cx <= 695`).
+        """
+        adapter.release()
+        st = analyze_bazaar_bridge(runtime.capture())
+
+        def _is_reached(s: BazaarBridgeState) -> bool:
+            if not s.bridge_visible:
+                return False
+            if target == "left":
+                return (
+                    s.bridge_left_x is not None
+                    and 855 <= s.bridge_left_x <= 1020
+                    and s.water_left_ratio >= 0.35
+                )
+            if target == "right":
+                return (
+                    s.bridge_right_x is not None
+                    and 240 <= s.bridge_right_x <= 405
+                    and s.water_right_ratio >= 0.35
+                )
+            return s.bridge_cx is not None and 575.0 <= s.bridge_cx <= 695.0
+
+        def _choose_dir(s: BazaarBridgeState) -> str | None:
+            if _is_reached(s):
+                return None
+            if target == "left":
+                if s.bridge_visible and s.bridge_left_x is not None:
+                    return "left" if s.bridge_left_x < 855 else "right"
+                # Overshot past left (bridge exited right edge) -> come back right.
+                return "right"
+            if target == "right":
+                if s.bridge_visible and s.bridge_right_x is not None:
+                    return "right" if s.bridge_right_x > 405 else "left"
+                # Overshot past right (bridge exited left edge) -> come back left.
+                return "left"
+            if s.bridge_visible and s.bridge_cx is not None:
+                return "right" if s.bridge_cx > 695.0 else "left"
+            # Lost bridge while centering: infer from which side holds water.
+            return "right" if s.water_left_ratio > s.water_right_ratio else "left"
+
+        if _is_reached(st):
+            return True
+
+        start = task_time.monotonic()
+        active_dir: str | None = None
+        active_b = None
+        prev_frame = runtime.capture()
+        stall_ticks = 0
+        dodges = 0
+
+        try:
+            while (task_time.monotonic() - start) < max_seconds and not runtime.stopped:
+                adapter.check()
+                frame = runtime.capture()
+                st = analyze_bazaar_bridge(frame)
+                desired = _choose_dir(st)
+                if desired is None:
+                    return True
+
+                if desired != active_dir:
+                    if active_b is not None:
+                        adapter._up(active_b)
+                    active_dir = desired
+                    active_b = adapter.bindings.get(active_dir)
+                    adapter._down(active_b)
+                    stall_ticks = 0
+                    prev_frame = frame
+                    runtime.sleep(0.08)
+                    continue
+
+                runtime.sleep(0.08)
+                motion = bazaar_scene_motion(prev_frame, frame)
+                prev_frame = frame
+                if motion < 1.30:
+                    stall_ticks += 1
+                    if stall_ticks >= 4:
+                        if active_b is not None:
+                            adapter._up(active_b)
+                            active_b = None
+                            active_dir = None
+                        stall_ticks = 0
+                        dodges += 1
+                        if dodges > 2:
+                            break
+                        # Back away slightly to clear bridge railing, corner planter, or NPC.
+                        self._hold_key_timed(adapter, "backward", 0.34)
+                else:
+                    stall_ticks = 0
+        finally:
+            if active_b is not None:
+                adapter._up(active_b)
+
+        runtime.sleep(0.08)
+        return _is_reached(analyze_bazaar_bridge(runtime.capture()))
+
+    def _move_to_corner_spot(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        side: str,
+    ) -> bool:
+        """Move cleanly to `"left"` or `"right"` canal corner spot with bridge in view."""
+        self._step_back_from_curb(runtime, adapter)
+        if runtime.stopped:
+            return False
+        ok = self._strafe_to_bridge_anchor(runtime, adapter, side)
+        if runtime.stopped:
+            return False
+        self._approach_curb(runtime, adapter)
+        if runtime.stopped:
+            return False
+        # Minor post-approach correction if walking to the curved curb nudged us slightly sideways.
+        st = analyze_bazaar_bridge(runtime.capture())
+        if side == "left" and st.bridge_visible and st.bridge_left_x is not None and st.bridge_left_x < 810:
+            self._hold_key_timed(adapter, "left", 0.22)
+            self._hold_key_timed(adapter, "forward", 0.16)
+        elif side == "right" and st.bridge_visible and st.bridge_right_x is not None and st.bridge_right_x > 440:
+            self._hold_key_timed(adapter, "right", 0.22)
+            self._hold_key_timed(adapter, "forward", 0.16)
+        self._pitch_to_top_down(runtime, adapter, steps=2, dy_step=160)
+        return ok
+
+    def _micro_slide_for_fish(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        side: str,
+        fish: FishShadow,
+    ) -> None:
+        """Take a tiny curb-side slide to center a far-lateral canal fish while preserving bridge anchor."""
+        offset_x = fish.cx - 640.0
+        if abs(offset_x) <= 220.0:
+            return
+        st = analyze_bazaar_bridge(runtime.capture())
+        if not st.bridge_visible:
+            return
+
+        if offset_x < -220.0:
+            # Fish is far left -> slide left only if bridge won't leave the right reference band.
+            if side == "left" and st.bridge_left_x is not None and st.bridge_left_x >= 1030:
+                return
+            if side == "right" and st.bridge_right_x is not None and st.bridge_right_x >= 445:
+                return
+            dur = min(0.45, max(0.18, abs(offset_x) / 900.0))
+            self._hold_key_timed(adapter, "left", dur)
+        else:
+            # Fish is far right -> slide right only if bridge won't leave the left reference band.
+            if side == "right" and st.bridge_right_x is not None and st.bridge_right_x <= 215:
+                return
+            if side == "left" and st.bridge_left_x is not None and st.bridge_left_x <= 820:
+                return
+            dur = min(0.45, max(0.18, abs(offset_x) / 900.0))
+            self._hold_key_timed(adapter, "right", dur)
+
+        # Tap forward against the curb so the character squares back up facing the canal.
+        self._hold_key_timed(adapter, "forward", 0.16)
+        runtime.sleep(0.10)
+
+    def _cross_bridge_and_turn_180(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+    ) -> bool:
+        """Return to bridge center, walk straight across the arched bridge, and turn 180 deg."""
+        self._step_back_from_curb(runtime, adapter)
+        if runtime.stopped:
+            return False
+        self._strafe_to_bridge_anchor(runtime, adapter, "center")
+        if runtime.stopped:
+            return False
+        self._align_yaw_to_bridge(runtime, adapter)
+        if runtime.stopped:
+            return False
+
+        # Walk straight across the arched bridge deck while keeping bridge_cx centered.
+        fwd_b = adapter.bindings.get("forward")
+        start = task_time.monotonic()
+        max_cross_s = 7.0
+        saw_on_bridge = False
+        exited_streak = 0
+        stall_ticks = 0
+        dodge_side = "left"
+        prev_frame = runtime.capture()
+
+        adapter._down(fwd_b)
+        try:
+            while (task_time.monotonic() - start) < max_cross_s and not runtime.stopped:
+                adapter.check()
+                runtime.sleep(0.09)
+                frame = runtime.capture()
+                st = analyze_bazaar_bridge(frame)
+                elapsed = task_time.monotonic() - start
+
+                if st.on_bridge:
+                    saw_on_bridge = True
+
+                # Detect bridge exit: canal water disappeared on all sides and bridge is behind player.
+                no_canal_ahead = (
+                    st.water_left_ratio < 0.03
+                    and st.water_right_ratio < 0.03
+                    and st.side_water_left < 0.05
+                    and st.side_water_right < 0.05
+                )
+                if (saw_on_bridge or elapsed >= 2.1) and (
+                    st.bridge_bottom_only or (not st.bridge_visible and no_canal_ahead)
+                ):
+                    exited_streak += 1
+                    if exited_streak >= 2:
+                        # Walk one short step further onto the flat terrace clear of bridge stairs.
+                        runtime.sleep(0.24)
+                        break
+                else:
+                    exited_streak = 0
+
+                # Keep centered on the bridge deck while crossing so railings never snag us.
+                if st.bridge_visible and st.bridge_cx is not None:
+                    err_x = st.bridge_cx - 640.0
+                    if abs(err_x) > 75.0:
+                        yaw_corr = int(max(-85, min(85, round(err_x * 0.22))))
+                        if abs(yaw_corr) >= 14:
+                            relative_camera(runtime.controller, yaw_corr, 0)
+
+                # Stall guard for NPCs / players standing on the bridge steps (e.g. plaza rabbit NPC).
+                if elapsed >= 0.45:
+                    motion = bazaar_scene_motion(prev_frame, frame)
+                    if motion < 1.35:
+                        stall_ticks += 1
+                        if stall_ticks >= 4:
+                            adapter._up(fwd_b)
+                            self._hold_key_timed(adapter, dodge_side, 0.30)
+                            dodge_side = "right" if dodge_side == "left" else "left"
+                            stall_ticks = 0
+                            adapter._down(fwd_b)
+                    else:
+                        stall_ticks = 0
+                prev_frame = frame
+        finally:
+            adapter._up(fwd_b)
+
+        if runtime.stopped:
+            return False
+
+        # Rotate camera ~180 deg and visually lock onto the bridge entrance ahead.
+        runtime.sleep(0.10)
+        for _ in range(6):
+            if runtime.stopped:
+                return False
+            adapter.check()
+            relative_camera(runtime.controller, 210, 0)
+            runtime.sleep(0.055)
+
+        locked = False
+        for _ in range(16):
+            if runtime.stopped:
+                return False
+            adapter.check()
+            frame = runtime.capture()
+            st = analyze_bazaar_bridge(frame)
+            if (
+                st.bridge_visible
+                and st.bridge_area >= 42000
+                and st.bridge_cx is not None
+                and 470.0 <= st.bridge_cx <= 810.0
+                and (st.water_left_ratio >= 0.05 or st.water_right_ratio >= 0.05)
+            ):
+                locked = True
+                break
+            relative_camera(runtime.controller, 165, 0)
+            runtime.sleep(0.075)
+
+        self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=180)
+        if locked:
+            self._align_yaw_to_bridge(runtime, adapter)
+        return locked
+
+    def _finish_cast_and_reel(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        vision: FishingVision,
+        detector: DialogueDetector,
+        food_vision: FoodVision,
+        *,
+        active_side: str,
+        bite_timeout: float,
+        reel_timeout: float,
+        auto_eat: bool,
+        record_harvest: bool,
+        harvest_counts: Counter[str],
+        cast_idx: int,
+        drop_xy: tuple[int, int] | None = None,
+    ) -> tuple[str, int]:
+        """Confirm cast, wait for golden hook bite, reel in, and dismiss catch dialogue."""
+        eats_added = 0
+        cast_confirm_deadline = task_time.monotonic() + 2.2
+        cast_confirmed = not vision.tool_tab_ready
+        exhausted_toast = False
+        check_frame = runtime.capture()
+        while task_time.monotonic() < cast_confirm_deadline and not runtime.stopped:
+            runtime.sleep(0.12)
+            check_frame = runtime.capture()
+            if vision.tool_tab_ready and not vision.is_tool_visible(check_frame):
+                if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame) is not None:
+                    exhausted_toast = True
+                else:
+                    cast_confirmed = True
+                break
+
+        if runtime.stopped:
+            return ("stopped", eats_added)
+
+        if not exhausted_toast and not cast_confirmed:
+            check_frame = runtime.capture()
+            if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame) is not None:
+                exhausted_toast = True
+
+        if exhausted_toast:
+            cont, ate_ok = self._try_fallback_eat(
+                runtime,
+                food_vision,
+                check_frame,
+                auto_eat=auto_eat,
+                reason="检测到角色没有力气无法抛竿",
+            )
+            if not cont:
+                return ("stop", eats_added)
+            if ate_ok:
+                eats_added += 1
+            return ("miss", eats_added)
+
+        if not cast_confirmed:
+            if runtime.find_text(REJECT_CAST_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame) is not None:
+                runtime.log("本次抛竿提示距离水面过远，重新扫描运河鱼影。", detail=True)
+            else:
+                runtime.log(f"第 {cast_idx} 次抛竿未确认入水，继续巡逻。", detail=True)
+            runtime.sleep(0.45)
+            return ("miss", eats_added)
+
+        bite_deadline = task_time.monotonic() + bite_timeout
+        bite_start = task_time.monotonic()
+        bite_hit: BiteHit | None = None
+        early_dialogue = False
+        cast_cancelled = False
+        cancelled_by_stamina = False
+        escaped_retract = False
+        tab_return_streak = 0
+        no_nearby_fish_streak = 0
+        last_escape_check_at = bite_start
+        frame = check_frame
+
+        while task_time.monotonic() < bite_deadline and not runtime.stopped:
+            frame = runtime.capture()
+            now_b = task_time.monotonic()
+            hit = vision.detect_bite(frame)
+            if hit is not None:
+                bite_hit = hit
+                break
+            if detector.detect(frame) is not None:
+                early_dialogue = True
+                break
+            if vision.tool_tab_ready and (now_b - bite_start) >= 1.8:
+                if vision.is_tool_visible(frame):
+                    tab_return_streak += 1
+                    if tab_return_streak >= 3:
+                        cast_cancelled = True
+                        if (
+                            self._is_zero_hunger(food_vision, frame)
+                            or runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame) is not None
+                        ):
+                            cancelled_by_stamina = True
+                        break
+                else:
+                    tab_return_streak = 0
+
+            if drop_xy is not None and (now_b - bite_start) >= 7.5 and (now_b - last_escape_check_at) >= 0.45:
+                last_escape_check_at = now_b
+                dx0, dy0 = drop_xy
+                nearby = [
+                    f
+                    for f in detect_bazaar_canal_fish(frame, active_side=active_side)
+                    if math.hypot(f.cx - dx0, f.cy - dy0) <= 185.0
+                ]
+                if not nearby:
+                    no_nearby_fish_streak += 1
+                    if no_nearby_fish_streak >= 3:
+                        escaped_retract = True
+                        break
+                else:
+                    no_nearby_fish_streak = 0
+
+            runtime.sleep(0.06)
+
+        if runtime.stopped:
+            return ("stopped", eats_added)
+
+        if cast_cancelled:
+            if cancelled_by_stamina:
+                cont, ate_ok = self._try_fallback_eat(
+                    runtime,
+                    food_vision,
+                    frame,
+                    auto_eat=auto_eat,
+                    reason="检测到角色没有力气导致抛竿中断",
+                )
+                if not cont:
+                    return ("stop", eats_added)
+                if ate_ok:
+                    eats_added += 1
+            return ("miss", eats_added)
+
+        if bite_hit is None and not early_dialogue:
+            if escaped_retract:
+                runtime.log(f"第 {cast_idx} 竿落点附近鱼影已游走，提前收竿重寻。", detail=True)
+            else:
+                runtime.log(f"第 {cast_idx} 竿等待 {bite_timeout:.0f}s 未咬钩，收竿重寻。", detail=True)
+            adapter.click_mouse(0, seconds=0.08)
+            runtime.sleep(0.95)
+            return ("escaped" if escaped_retract else "miss", eats_added)
+
+        reel_outcome = "new_catch" if early_dialogue else "timeout"
+        red_pauses = 0
+        dialogue_catch_frame = frame if early_dialogue else None
+        if bite_hit is not None:
+            runtime.log(
+                f"第 {cast_idx} 竿检测到咬钩图标（scale={bite_hit.scale:.2f}），自动收线。",
+                detail=True,
+            )
+            reel_result = run_reel_loop(
+                adapter,
+                vision,
+                capture_frame=runtime.capture,
+                sleep_fn=runtime.sleep,
+                is_stopped=lambda: runtime.stopped,
+                now_fn=task_time.monotonic,
+                detect_dialogue=detector.detect,
+                reel_timeout=reel_timeout,
+                allow_background=False,
+                red_line_bounds=BAZAAR_RED_LINE_ROI,
+            )
+            reel_outcome = reel_result.outcome
+            red_pauses = reel_result.red_events
+            if reel_result.dialogue_frame is not None:
+                dialogue_catch_frame = reel_result.dialogue_frame
+
+        if runtime.stopped or reel_outcome == "stopped":
+            return ("stopped", eats_added)
+
+        if reel_outcome == "new_catch":
+            caught_name = (
+                self._record_catch_ocr(runtime, harvest_counts, dialogue_frame=dialogue_catch_frame)
+                if record_harvest
+                else None
+            )
+            name_tag = f"「{caught_name}」" if caught_name else ""
+            runtime.log(f"第 {cast_idx} 竿触发新图鉴/渔获气泡{name_tag}（红线控线 {red_pauses} 次）。", detail=True)
+            for _ in range(8):
+                if runtime.stopped:
+                    return ("stopped", eats_added)
+                runtime.press_key("skip", post_delay=0.45)
+                after = runtime.capture()
+                if vision.tool_tab_ready and vision.is_tool_visible(after):
+                    break
+                if detector.detect(after) is None:
+                    runtime.sleep(0.35)
+                    break
+            if record_harvest and caught_name is None:
+                self._record_catch_ocr(runtime, harvest_counts)
+            return ("caught", eats_added)
+
+        if reel_outcome == "caught":
+            caught_name = None
+            if record_harvest:
+                runtime.sleep(0.25)
+                caught_name = self._record_catch_ocr(runtime, harvest_counts)
+            name_tag = f"（{caught_name}）" if caught_name else ""
+            runtime.log(f"第 {cast_idx} 竿成功收竿{name_tag}（红线控线 {red_pauses} 次）。", detail=True)
+            return ("caught", eats_added)
+
+        runtime.log(f"第 {cast_idx} 竿收线未完成（{reel_outcome}），继续扫描。", detail=True)
+        return ("miss", eats_added)
+
+    def _fish_current_spot(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        coastal_vision: CoastalVision,
+        fishing_vision: FishingVision,
+        detector: DialogueDetector,
+        food_vision: FoodVision,
+        *,
+        side: str,
+        spot_label: str,
+        max_catches: int,
+        catches: int,
+        casts: int,
+        bite_timeout: float,
+        reel_timeout: float,
+        auto_eat: bool,
+        record_harvest: bool,
+        harvest_counts: Counter[str],
+    ) -> tuple[str, int, int, int]:
+        """Clear all reachable fish at the current bridge corner spot.
+
+        Returns `(status, catches_added, casts_added, eats_added)` where status is
+        `"done" | "stop" | "stopped"`.
+        """
+        catches_added = 0
+        casts_added = 0
+        eats_added = 0
+        skip_zones: list[tuple[float, float, float]] = []
+        consecutive_misses = 0
+
+        while not runtime.stopped:
+            if max_catches > 0 and (catches + catches_added) >= max_catches:
+                return ("stop", catches_added, casts_added, eats_added)
+            if catches_added >= _MAX_CATCHES_PER_SPOT:
+                runtime.log(f"{spot_label}已连钓 {catches_added} 条，前往下一个桥角点位。", detail=True)
+                return ("done", catches_added, casts_added, eats_added)
+
+            adapter.check()
+            frame = runtime.capture()
+            if runtime.find_text(BAG_FULL_KEYWORDS, frame=frame) is not None:
+                runtime.log("检测到背包已满或钓具状态提示，街市绕桥钓鱼安全停止。")
+                return ("stop", catches_added, casts_added, eats_added)
+
+            if detector.detect(frame) is not None:
+                runtime.press_key("skip", post_delay=0.45)
+                continue
+
+            can_cont, eat_inc, frame = self._ensure_stamina(
+                runtime, adapter, food_vision, frame, auto_eat=auto_eat
+            )
+            eats_added += eat_inc
+            if not can_cont:
+                return ("stop", catches_added, casts_added, eats_added)
+
+            # Confirm fish persistence across two short frames to ignore transient water ripples.
+            now_t = task_time.monotonic()
+            skip_zones = [(sx, sy, exp) for sx, sy, exp in skip_zones if exp > now_t]
+            fishes1 = detect_bazaar_canal_fish(frame, active_side=side)
+            if not fishes1:
+                runtime.sleep(0.22)
+                fishes1 = detect_bazaar_canal_fish(runtime.capture(), active_side=side)
+
+            candidates = [
+                f
+                for f in fishes1
+                if f.dist_to_player <= 540.0
+                and not any(math.hypot(f.cx - sx, f.cy - sy) <= 75.0 for sx, sy, _ in skip_zones)
+            ]
+            if not candidates:
+                runtime.log(f"{spot_label}当前无可抛竿鱼影，切换下一个点位。", detail=True)
+                return ("done", catches_added, casts_added, eats_added)
+
+            target = candidates[0]
+            # Micro-slide along the stone curb if the fish sits far laterally, then refresh target.
+            if abs(target.cx - 640.0) > 220.0:
+                self._micro_slide_for_fish(runtime, adapter, side, target)
+                if runtime.stopped:
+                    return ("stopped", catches_added, casts_added, eats_added)
+                refreshed = detect_bazaar_canal_fish(runtime.capture(), active_side=side)
+                refreshed = [
+                    f
+                    for f in refreshed
+                    if f.dist_to_player <= 520.0
+                    and not any(math.hypot(f.cx - sx, f.cy - sy) <= 75.0 for sx, sy, _ in skip_zones)
+                ]
+                if not refreshed:
+                    continue
+                target = refreshed[0]
+
+            gold_tag = "金边高品质" if target.is_gold else ""
+            runtime.log(
+                f"{spot_label}锁定{gold_tag}运河鱼影（{int(target.cx)},{int(target.cy)}，面积 {target.area_px}），精准抛竿瞄准中……",
+                detail=True,
+            )
+            aim_res = aim_and_cast_reticle(
+                runtime,
+                adapter,
+                coastal_vision,
+                fishing_vision,
+                mode="strict",
+                initial_target=target,
+                ocean_side=side,
+                fish_detector=lambda f, s=side: detect_bazaar_canal_fish(f, active_side=s),
+                cancel_direction="down",
+            )
+            if aim_res.status == "stopped" or runtime.stopped:
+                return ("stopped", catches_added, casts_added, eats_added)
+            if aim_res.status == "stamina":
+                cont, ate_ok = self._try_fallback_eat(
+                    runtime,
+                    food_vision,
+                    aim_res.frame,
+                    auto_eat=auto_eat,
+                    reason="抛竿时检测到角色没有力气",
+                )
+                if not cont:
+                    return ("stop", catches_added, casts_added, eats_added)
+                if ate_ok:
+                    eats_added += 1
+                continue
+            if aim_res.status == "cancelled":
+                skip_zones.append((target.cx, target.cy, task_time.monotonic() + 7.5))
+                consecutive_misses += 1
+                if consecutive_misses >= 3:
+                    return ("done", catches_added, casts_added, eats_added)
+                continue
+
+            casts_added += 1
+            outcome, eat_inc = self._finish_cast_and_reel(
+                runtime,
+                adapter,
+                fishing_vision,
+                detector,
+                food_vision,
+                active_side=side,
+                bite_timeout=bite_timeout,
+                reel_timeout=reel_timeout,
+                auto_eat=auto_eat,
+                record_harvest=record_harvest,
+                harvest_counts=harvest_counts,
+                cast_idx=casts + casts_added,
+                drop_xy=aim_res.drop_xy,
+            )
+            eats_added += eat_inc
+            if outcome == "stopped" or runtime.stopped:
+                return ("stopped", catches_added, casts_added, eats_added)
+            if outcome == "stop":
+                return ("stop", catches_added, casts_added, eats_added)
+            if outcome == "caught":
+                catches_added += 1
+                consecutive_misses = 0
+            else:
+                consecutive_misses += 1
+                if consecutive_misses >= 3:
+                    return ("done", catches_added, casts_added, eats_added)
+
+            # Restore top-down pitch after catch animation before scanning for the next fish.
+            runtime.sleep(0.35)
+            self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=160)
+
+        return ("stopped", catches_added, casts_added, eats_added)
+
+    def run(self, context, argv):
+        runtime = Runtime(context)
+        fishing_vision = FishingVision()
+        coastal_vision = CoastalVision()
+        detector = DialogueDetector()
+        food_vision = FoodVision()
+        adapter = runtime._foreground_input()
+
+        params = parse_custom_param(argv.custom_action_param)
+        max_catches = max(0, min(500, int(params.get("max_catches", 0))))
+        bite_timeout = max(8.0, min(40.0, float(params.get("bite_timeout", 18.0))))
+        reel_timeout = max(15.0, min(60.0, float(params.get("reel_timeout", 45.0))))
+        auto_eat = bool(params.get("auto_eat", True))
+        record_harvest = bool(params.get("record_harvest", True))
+
+        if not fishing_vision.bite_ready:
+            runtime.log("缺少咬钩图标模板 resource/image/fishing/bite_icon.png，无法启动街市绕桥钓鱼。")
+            return False
+        if not coastal_vision.reticle_ready:
+            runtime.log("缺少抛竿落点模板 resource/image/fishing/cast_bobber_*.png，无法启动街市绕桥钓鱼。")
+            return False
+
+        target_note = "无限循环" if max_catches == 0 else f"目标 {max_catches} 条"
+        eat_note = " + 零饥饿自动吃食物" if (auto_eat and food_vision.ready) else ""
+        runtime.log(f"开始星空街市绕桥自动钓鱼（{target_note}，最低视角 H 形四点位循环 + 运河专属精准抛竿{eat_note}）……")
+
+        casts = 0
+        catches = 0
+        eats = 0
+        crossings = 0
+        harvest_counts: Counter[str] = Counter()
+        bank_idx = 0
+
+        try:
+            if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
+                return False
+            if runtime.stopped:
+                return False
+
+            self._pitch_to_top_down(runtime, adapter, steps=7, dy_step=200)
+            if runtime.stopped:
+                return False
+
+            found_bridge, start_pose = self._acquire_bridge_startup(runtime, adapter)
+            if runtime.stopped:
+                return False
+            if not found_bridge:
+                runtime.log("未在视野中识别到星空街市蓝金色拱桥，请站在拱桥入口或桥角石沿附近后重试。")
+                return False
+
+            pose_cn = {"center": "桥口正中", "left": "左桥角点位", "right": "右桥角点位"}.get(start_pose, "桥口")
+            runtime.log(f"已锁定最低俯视视角与拱桥参照（初始位置：{pose_cn}），开始 H 形四点位循环钓鱼。", detail=True)
+
+            first_bank = True
+            while not runtime.stopped:
+                if max_catches > 0 and catches >= max_catches:
+                    break
+
+                bank_tag = "A 岸" if (bank_idx % 2 == 0) else "B 岸"
+                skip_left = first_bank and start_pose == "right"
+                already_at_left = first_bank and start_pose == "left"
+                already_at_right = first_bank and start_pose == "right"
+                first_bank = False
+
+                # 1. Left corner spot on current bank.
+                if not skip_left:
+                    if not already_at_left:
+                        runtime.log(f"前往 {bank_tag}左桥角钓点（保留右侧桥面参照）……", detail=True)
+                        self._move_to_corner_spot(runtime, adapter, "left")
+                        if runtime.stopped:
+                            return False
+                    else:
+                        self._approach_curb(runtime, adapter)
+                    status, c_add, cast_add, eat_add = self._fish_current_spot(
+                        runtime,
+                        adapter,
+                        coastal_vision,
+                        fishing_vision,
+                        detector,
+                        food_vision,
+                        side="left",
+                        spot_label=f"{bank_tag}左角",
+                        max_catches=max_catches,
+                        catches=catches,
+                        casts=casts,
+                        bite_timeout=bite_timeout,
+                        reel_timeout=reel_timeout,
+                        auto_eat=auto_eat,
+                        record_harvest=record_harvest,
+                        harvest_counts=harvest_counts,
+                    )
+                    catches += c_add
+                    casts += cast_add
+                    eats += eat_add
+                    if status == "stopped":
+                        return False
+                    if status == "stop":
+                        break
+
+                # 2. Right corner spot on current bank.
+                if not already_at_right:
+                    runtime.log(f"前往 {bank_tag}右桥角钓点（保留左侧桥面参照）……", detail=True)
+                    self._move_to_corner_spot(runtime, adapter, "right")
+                    if runtime.stopped:
+                        return False
+                else:
+                    self._approach_curb(runtime, adapter)
+                status, c_add, cast_add, eat_add = self._fish_current_spot(
+                    runtime,
+                    adapter,
+                    coastal_vision,
+                    fishing_vision,
+                    detector,
+                    food_vision,
+                    side="right",
+                    spot_label=f"{bank_tag}右角",
+                    max_catches=max_catches,
+                    catches=catches,
+                    casts=casts,
+                    bite_timeout=bite_timeout,
+                    reel_timeout=reel_timeout,
+                    auto_eat=auto_eat,
+                    record_harvest=record_harvest,
+                    harvest_counts=harvest_counts,
+                )
+                catches += c_add
+                casts += cast_add
+                eats += eat_add
+                if status == "stopped":
+                    return False
+                if status == "stop":
+                    break
+
+                # 3. Cross arched bridge (H crossbar) & 180-deg turn to mirror bank.
+                runtime.log(f"{bank_tag}两侧已巡检完毕，回桥口过桥前往对岸……", detail=True)
+                crossed_ok = self._cross_bridge_and_turn_180(runtime, adapter)
+                if runtime.stopped:
+                    return False
+                if not crossed_ok:
+                    runtime.log("过桥掉头后未重新锁定拱桥参照，街市绕桥钓鱼安全停止。")
+                    break
+                crossings += 1
+                bank_idx += 1
+        finally:
+            adapter.release()
+
+        eat_summary = f"，自动进食 {eats} 次" if eats > 0 else ""
+        cross_summary = f"，过桥切换 {crossings} 次" if crossings > 0 else ""
+        harvest_summary = format_harvest_summary(harvest_counts) if record_harvest else ""
+        runtime.log(
+            f"星空街市绕桥钓鱼结束：共抛竿 {casts} 次，成功钓获 {catches} 条{cross_summary}{eat_summary}。{harvest_summary}"
+        )
+        return True
