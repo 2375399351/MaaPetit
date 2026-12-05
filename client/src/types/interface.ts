@@ -60,6 +60,10 @@ export interface SentryTelemetryConfig {
   node_trace_sample_rate?: number;
   /** 失败附件独立采样率，取值 0~1。Error Event 本身不受影响。可选，默认 1.0。 */
   failure_attachments_sample_rate?: number;
+  /** 可选：失败诊断截图包独立上传端点（HTTPS，以 /upload 结尾）。 */
+  failure_upload_endpoint?: string;
+  /** 可选：海岸与天气匿名视觉采样上传端点（HTTPS）。 */
+  coastal_sample_endpoint?: string;
   /** 环境标签（如 production、beta）。可选，缺省由 Client 决定。 */
   environment?: string;
 }

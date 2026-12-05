@@ -32,6 +32,7 @@ from collections import Counter
 from maa.custom_action import CustomAction
 
 from client_config import parse_custom_param
+from coastal_samples import CoastalSampleCollector
 from coastal_vision import (
     COAST_RED_LINE_ROI,
     CoastalVision,
@@ -199,13 +200,13 @@ class CoastalFishingAction(CustomAction):
         f1 = [
             f
             for f in detect_fish_shadows(frame1)
-            if 135.0 <= f.cy <= 545.0 and f.dist_to_player <= 480.0
+            if 125.0 <= f.cy <= 560.0 and f.dist_to_player <= 520.0
         ]
         if not f1:
             return (None, 0)
 
         # 2. Shift viewing angle slightly toward the ocean side to confirm from a second angle.
-        yaw_dx = -85 if ocean_side == "left" else 85
+        yaw_dx = -65 if ocean_side == "left" else 65
         relative_camera(runtime.controller, yaw_dx, 0)
         runtime.sleep(0.12)
         if runtime.stopped:
@@ -214,7 +215,7 @@ class CoastalFishingAction(CustomAction):
         f2 = [
             f
             for f in detect_fish_shadows(frame2)
-            if 135.0 <= f.cy <= 545.0 and f.dist_to_player <= 490.0
+            if 115.0 <= f.cy <= 575.0 and f.dist_to_player <= 535.0
         ]
         if f2:
             return (f2[0], yaw_dx)
@@ -492,6 +493,7 @@ class CoastalFishingAction(CustomAction):
         coastal_vision = CoastalVision()
         detector = DialogueDetector()
         food_vision = FoodVision()
+        sampler = CoastalSampleCollector()
         adapter = runtime._foreground_input()
 
         params = parse_custom_param(argv.custom_action_param)
@@ -547,6 +549,7 @@ class CoastalFishingAction(CustomAction):
             init_frame = runtime.capture()
             init_ocean = segment_open_ocean(init_frame)
             ocean_side = detect_ocean_side(init_frame, ocean_mask=init_ocean)
+            matched_startup_frame = init_frame
             if ocean_side is None:
                 # Player may be facing inland or straight down the beach; sweep 360deg before giving up.
                 for _ in range(10):
@@ -560,10 +563,13 @@ class CoastalFishingAction(CustomAction):
                     candidate_side = detect_ocean_side(scan_frame, ocean_mask=scan_ocean)
                     if candidate_side is not None:
                         ocean_side = candidate_side
+                        matched_startup_frame = scan_frame
                         break
             if ocean_side is None:
+                sampler.submit(init_frame, "ocean_not_found")
                 runtime.log("未在视野中识别到海岸深水区，请站在海边浅滩或沙滩上、手持鱼竿后重试。")
                 return False
+            sampler.submit(matched_startup_frame, "startup_ocean")
             side_cn = "左侧" if ocean_side == "left" else "右侧"
             runtime.log(f"已锁定最俯视视角，检测到海面位于画面{side_cn}，开始沿海岸线巡逻。", detail=True)
             last_loop_at = task_time.monotonic()
@@ -621,18 +627,19 @@ class CoastalFishingAction(CustomAction):
                     last_pitch_keep_at = now
 
                 ocean = segment_open_ocean(frame)
+                sampler.maybe_capture_lighting_shift(frame)
 
                 # 5. Scan open ocean for castable fish shadows.
                 fishes = detect_fish_shadows(frame, ocean_mask=ocean) if now >= skip_fish_until else []
                 castable = [
                     f
                     for f in fishes
-                    if 150.0 <= f.cy <= 535.0 and f.dist_to_player <= 470.0
+                    if 140.0 <= f.cy <= 550.0 and f.dist_to_player <= 510.0
                 ]
                 if castable:
                     best_fish = castable[0]
                     # If fish is still far ahead near top of screen, keep walking closer first.
-                    if best_fish.cy >= 210.0 or best_fish.dist_to_player <= 360.0:
+                    if best_fish.cy >= 180.0 or best_fish.dist_to_player <= 400.0:
                         fish_confirm_streak += 1
                         if fish_confirm_streak >= 2:
                             fish_confirm_streak = 0
@@ -651,6 +658,8 @@ class CoastalFishingAction(CustomAction):
                                 prev_motion_frame = None
                                 continue
                             best_fish = verified_fish
+                            if best_fish.is_gold:
+                                sampler.submit(frame, "gold_fish")
 
                             gold_tag = "金边高品质" if best_fish.is_gold else ""
                             runtime.log(
@@ -860,6 +869,7 @@ class CoastalFishingAction(CustomAction):
                                 trigger_turnaround = True
 
                 if trigger_turnaround:
+                    sampler.submit(frame, "turnaround")
                     walking = False
                     ocean_side = self._turn_around(
                         runtime, adapter, ocean_side, desired_offset_px=desired_offset_px

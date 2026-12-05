@@ -119,10 +119,13 @@ export default {
       '向 Sentry 傳送崩潰、任務統計及失敗任務的相關日誌與錯誤截圖，協助排查問題。日誌和截圖可能包含遊戲帳號資訊，可隨時關閉。',
     helpImproveDiagnostics: '錯誤與執行診斷',
     helpImproveDiagnosticsHint:
-      '向 Sentry 傳送崩潰、任務統計及失敗任務的相關日誌與錯誤截圖（自動遮罩左下角 UID），協助排查問題。',
+      '向 Sentry 傳送崩潰、任務統計及失敗任務的相關日誌與錯誤截圖（自動遮罩右下角 UID），協助排查問題。',
     helpImproveRouteTelemetry: '路線與座標調優',
     helpImproveRouteTelemetryHint:
       '回報跑圖路線各航點的到達偏移、脫困與採集互動統計，用於分析易卡點位並持續微調座標。',
+    helpImproveCoastalSamples: '海岸與天氣視覺採樣',
+    helpImproveCoastalSamplesHint:
+      '在海岸巡航釣魚期間低頻上傳已遮罩右下角 UID 的海岸與天氣截圖（每台裝置每日最多 5 張），用於持續最佳化不同天氣、晝夜與魚影的識別。',
     helpImproveBlessingStats: '祝福閃光統計',
     helpImproveBlessingStatsHint:
       '匿名回報滿級顏色次數和刷噗靈產出，協助確認彩色機率與最佳化推薦策略，不含 UID 或裝置資訊。',

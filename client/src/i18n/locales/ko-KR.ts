@@ -124,6 +124,9 @@ export default {
     helpImproveRouteTelemetry: '경로 및 좌표 최적화',
     helpImproveRouteTelemetryHint:
       '경로 웨이포인트 도달 오차, 끼임 탈출 및 채집 상호작용 통계를 전송하여 막히기 쉬운 지점을 분석하고 좌표를 미세 조정합니다.',
+    helpImproveCoastalSamples: '해안·날씨 시각 샘플링',
+    helpImproveCoastalSamplesHint:
+      '해안 순찰 낚시 중 우측 하단 UID를 마스킹한 스크린샷을 저빈도로 업로드하여(기기당 하루 최대 5장) 날씨·시간대·물고기 그림자 인식 개선에 활용합니다.',
     helpImproveBlessingStats: '축복의 반짝임 통계',
     helpImproveBlessingStatsHint:
       '최대 레벨 색상 횟수와 블링 획득량을 익명으로 전송하여 무지개 확률 확인 및 추천 전략 최적화에 활용합니다(UID나 기기 정보 미포함).',

@@ -266,6 +266,7 @@ export const useAppStore = create<AppState>()(
     lastLogCleanupAt: 0,
     helpImproveSoftware: true,
     helpImproveRouteTelemetry: true,
+    helpImproveCoastalSamples: true,
     helpImproveBlessingStats: true,
     customAccents: [],
     setTheme: (theme) => {
@@ -324,6 +325,10 @@ export const useAppStore = create<AppState>()(
       const diagNext = blocked ? false : get().helpImproveSoftware;
       set({ helpImproveRouteTelemetry: next });
       void setTelemetryEnabled(diagNext, next);
+    },
+    setHelpImproveCoastalSamples: (enabled) => {
+      const blocked = isTelemetryBlockedByBuild(get().projectInterface);
+      set({ helpImproveCoastalSamples: blocked ? false : enabled });
     },
     setHelpImproveBlessingStats: (enabled) => {
       const blocked = isTelemetryBlockedByBuild(get().projectInterface);
@@ -1369,6 +1374,9 @@ export const useAppStore = create<AppState>()(
         helpImproveRouteTelemetry: isTelemetryBlockedByBuild(get().projectInterface)
           ? false
           : (config.settings.helpImproveRouteTelemetry ?? true),
+        helpImproveCoastalSamples: isTelemetryBlockedByBuild(get().projectInterface)
+          ? false
+          : (config.settings.helpImproveCoastalSamples ?? true),
         helpImproveBlessingStats: isTelemetryBlockedByBuild(get().projectInterface)
           ? false
           : (config.settings.helpImproveBlessingStats ??
@@ -2336,6 +2344,7 @@ function generateConfig(): MxuConfig {
           lastLogCleanupAt: state.lastLogCleanupAt,
           helpImproveSoftware: state.helpImproveSoftware,
           helpImproveRouteTelemetry: state.helpImproveRouteTelemetry,
+          helpImproveCoastalSamples: state.helpImproveCoastalSamples,
           helpImproveBlessingStats: state.helpImproveBlessingStats,
           windowSize: bl?.windowSize ?? state.windowSize,
           windowPosition: bl?.windowPosition ?? state.windowPosition,
@@ -2436,6 +2445,7 @@ useAppStore.subscribe(
     lastLogCleanupAt: state.lastLogCleanupAt,
     helpImproveSoftware: state.helpImproveSoftware,
     helpImproveRouteTelemetry: state.helpImproveRouteTelemetry,
+    helpImproveCoastalSamples: state.helpImproveCoastalSamples,
     helpImproveBlessingStats: state.helpImproveBlessingStats,
     mirrorChyanSettings: state.mirrorChyanSettings,
     proxySettings: state.proxySettings,

@@ -188,6 +188,8 @@ export interface AppSettings {
   helpImproveSoftware?: boolean;
   /** 是否开启路线与坐标调优数据上报（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
   helpImproveRouteTelemetry?: boolean;
+  /** 是否开启海岸与天气视觉采样上报（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
+  helpImproveCoastalSamples?: boolean;
   /** 是否开启祝福闪光匿名统计上报（帮助改进软件），默认 true */
   helpImproveBlessingStats?: boolean;
 }
@@ -271,6 +273,7 @@ export const defaultConfig: MxuConfig = {
     mirrorChyan: defaultMirrorChyanSettings,
     helpImproveSoftware: true,
     helpImproveRouteTelemetry: true,
+    helpImproveCoastalSamples: true,
     helpImproveBlessingStats: true,
   },
 };

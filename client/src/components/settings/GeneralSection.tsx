@@ -45,10 +45,12 @@ export function GeneralSection() {
     setAutoClearLogsOnLaunch,
     helpImproveSoftware,
     helpImproveRouteTelemetry,
+    helpImproveCoastalSamples,
     runResultWebhook,
     setRunResultWebhook,
     setHelpImproveSoftware,
     setHelpImproveRouteTelemetry,
+    setHelpImproveCoastalSamples,
     projectInterface,
   } = useAppStore();
 
@@ -406,6 +408,23 @@ export function GeneralSection() {
             value={telemetryBlocked ? false : helpImproveRouteTelemetry}
             disabled={telemetryBlocked}
             onChange={(v) => setHelpImproveRouteTelemetry(v)}
+          />
+        </div>
+
+        {/* 3. 海岸与天气视觉采样 */}
+        <div className="flex items-center justify-between pt-3 border-t border-border">
+          <div className="pr-4">
+            <span className="text-sm font-medium text-text-primary">
+              {t('settings.helpImproveCoastalSamples')}
+            </span>
+            <p className="text-xs text-text-muted mt-0.5">
+              {t('settings.helpImproveCoastalSamplesHint')}
+            </p>
+          </div>
+          <SwitchButton
+            value={telemetryBlocked ? false : helpImproveCoastalSamples}
+            disabled={telemetryBlocked}
+            onChange={(v) => setHelpImproveCoastalSamples(v)}
           />
         </div>
       </div>

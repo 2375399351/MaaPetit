@@ -126,6 +126,9 @@ export default {
     helpImproveRouteTelemetry: 'Route & Coordinate Tuning',
     helpImproveRouteTelemetryHint:
       'Report waypoint arrival offsets, unstuck events, and pickup interaction stats to analyze stuck spots and fine-tune route coordinates.',
+    helpImproveCoastalSamples: 'Coastal & Weather Visual Sampling',
+    helpImproveCoastalSamplesHint:
+      'Occasionally upload UID-masked coastal screenshots during coastal fishing patrol (at most 5/day per device) to improve weather, lighting, and fish shadow recognition.',
     helpImproveBlessingStats: 'Eureka Statistics',
     helpImproveBlessingStatsHint:
       'Anonymously report max-level color counts and Bling farming yields to verify iridescent rates and optimize recommendations, without UID or device info.',

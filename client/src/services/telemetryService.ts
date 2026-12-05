@@ -171,6 +171,8 @@ export interface TelemetryInitConfig {
   nodeTraceSampleRate: number;
   /** 失败附件独立采样率 0~1 */
   failureAttachmentsSampleRate: number;
+  /** 可选：失败诊断截图包独立上传端点 */
+  failureUploadEndpoint?: string;
   /** 资源项目名（interface.name），用于 tag app.name */
   appName: string;
   /** 资源项目版本（interface.version），用于 tag app.version */

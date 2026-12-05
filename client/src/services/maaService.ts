@@ -21,6 +21,7 @@ import { apiDelete, apiGet, apiPost, apiPut, getApiBase } from '@/utils/backendA
 import * as wsService from '@/services/wsService';
 import { useAppStore } from '@/stores/appStore';
 import { isDeveloperTask, ROUTE_TEST_ENTRY } from '@/utils/developerTasks';
+import { isTelemetryBlockedByBuild } from '@/services/telemetryService';
 
 const log = loggers.maa;
 
@@ -514,7 +515,13 @@ export const maaService = {
     controllerInfo?: ControllerTelemetryInfo,
     logRedactSecrets?: string[],
   ): Promise<number[]> {
-    const { devMode, projectInterface, helpImproveRouteTelemetry, helpImproveBlessingStats } = useAppStore.getState();
+    const {
+      devMode,
+      projectInterface,
+      helpImproveRouteTelemetry,
+      helpImproveCoastalSamples,
+      helpImproveBlessingStats,
+    } = useAppStore.getState();
     const hasDeveloperTask = tasks.some((task) => task.entry === ROUTE_TEST_ENTRY ||
       isDeveloperTask(projectInterface?.task.find((def) => def.entry === task.entry)));
     if (hasDeveloperTask && !devMode) {
@@ -530,10 +537,24 @@ export const maaService = {
       // 是否还在执行以 MaaTaskerRunning 的实时结果为准。
       if (Object.values(state.instances).some(item => item.isRunning))
         throw new Error('请先停止正在运行的任务组，再启动日常或辅助功能。');
-    piEnvs = { ...piEnvs, PI_MAAPETIT_DEV_MODE: devMode ? '1' : '0', PI_MAAPETIT_ROUTE_TELEMETRY: helpImproveRouteTelemetry ? '1' : '0', PI_MAAPETIT_BLESSING_STATS: helpImproveBlessingStats ? '1' : '0', PI_MAAPETIT_RUN_PLAN: JSON.stringify({
-      schema_version: 1, id: crypto.randomUUID(), instance: instanceId,
-      entries: tasks.map(task => task.entry),
-    }) };
+    const coastalSamplesEnabled =
+      !isTelemetryBlockedByBuild(projectInterface) && helpImproveCoastalSamples;
+    piEnvs = {
+      ...piEnvs,
+      PI_MAAPETIT_DEV_MODE: devMode ? '1' : '0',
+      PI_MAAPETIT_ROUTE_TELEMETRY: helpImproveRouteTelemetry ? '1' : '0',
+      PI_MAAPETIT_COASTAL_SAMPLES: coastalSamplesEnabled ? '1' : '0',
+      PI_MAAPETIT_COASTAL_UPLOAD_URL:
+        projectInterface?.telemetry?.sentry?.coastal_sample_endpoint ?? '',
+      PI_MAAPETIT_APP_VERSION: projectInterface?.version ?? '',
+      PI_MAAPETIT_BLESSING_STATS: helpImproveBlessingStats ? '1' : '0',
+      PI_MAAPETIT_RUN_PLAN: JSON.stringify({
+        schema_version: 1,
+        id: crypto.randomUUID(),
+        instance: instanceId,
+        entries: tasks.map(task => task.entry),
+      }),
+    };
     log.info('启动任务, 实例:', instanceId, ', 任务数:', tasks.length, ', cwd:', cwd || '.');
     tasks.forEach((task, i) => {
       const override =
