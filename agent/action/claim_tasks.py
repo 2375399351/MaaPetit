@@ -66,7 +66,9 @@ BAZAAR_TAB_DAILY = (145, 215)
 FOOTPRINTS_HEADER_ROI = (30, 15, 260, 75)
 FOOTPRINTS_HEADER_KEYWORDS = ("足迹手册", "络米足迹", "常驻")
 FOOTPRINTS_TOP_TABS_ROI = (25, 10, 425, 68)
+FOOTPRINTS_DAILY_TAB_BADGE_ROI = (260, 0, 220, 68)
 FOOTPRINTS_DAILY_HINT_ROI = (20, 175, 920, 115)
+FOOTPRINTS_DAILY_ANIM_ROI = (40, 180, 1180, 460)
 FOOTPRINTS_DAILY_REWARD_ROI = (860, 400, 400, 240)
 FOOTPRINTS_HUD_ENTRY_ROI = (900, 0, 380, 100)
 FOOTPRINTS_SIDEBAR_ROI = (40, 68, 105, 632)
@@ -569,7 +571,40 @@ class ClaimFootprintsAction(CustomAction):
     """Open 足迹手册 (hotkey L) and claim permanent milestones + daily planet-orbit rewards."""
 
     @staticmethod
-    def _claim_daily_orbit_rewards(runtime: Runtime, badge_tpl: np.ndarray | None) -> int:
+    def _wait_daily_orbit_badge(
+        runtime: Runtime,
+        badge_tpl: np.ndarray | None,
+        *,
+        max_wait: float = 4.5,
+    ) -> tuple[np.ndarray, list[tuple[int, int]]]:
+        """Wait for unread-distance (+N) and orbit fill animations on 「每日」 to settle and yield the reward badge."""
+        deadline = task_time.monotonic() + max_wait
+        prev_frame: np.ndarray | None = None
+        quiet_polls = 0
+        frame = runtime.capture()
+        while not runtime.stopped:
+            badges = _find_gift_badges(frame, badge_tpl, FOOTPRINTS_DAILY_REWARD_ROI)
+            if badges:
+                return (frame, badges)
+            tab_has_badge = bool(_find_gift_badges(frame, badge_tpl, FOOTPRINTS_DAILY_TAB_BADGE_ROI))
+            animating = prev_frame is None or _frame_changed(prev_frame, frame, FOOTPRINTS_DAILY_ANIM_ROI)
+            if tab_has_badge or animating:
+                quiet_polls = 0
+            else:
+                quiet_polls += 1
+                if quiet_polls >= 2:
+                    return (frame, [])
+            if task_time.monotonic() >= deadline:
+                if tab_has_badge:
+                    runtime.log("「每日」页签显示待领角标，但未在等待时间内检测到右侧奖励气泡角标。", detail=True)
+                return (frame, [])
+            prev_frame = frame
+            task_time.sleep(0.35)
+            frame = runtime.capture()
+        return (frame, [])
+
+    @classmethod
+    def _claim_daily_orbit_rewards(cls, runtime: Runtime, badge_tpl: np.ndarray | None) -> int:
         """Switch to the 「每日」 tab (when unlocked) and claim all ready orbit reward bubbles."""
         frame = runtime.capture()
         daily_tab = runtime.find_text("每日", roi=FOOTPRINTS_TOP_TABS_ROI, frame=frame, exact=True)
@@ -585,11 +620,11 @@ class ClaimFootprintsAction(CustomAction):
 
         claimed_daily = 0
         stall_count = 0
-        for _ in range(15):
+        for round_idx in range(15):
             if runtime.stopped:
                 break
-            frame = runtime.capture()
-            badges = _find_gift_badges(frame, badge_tpl, FOOTPRINTS_DAILY_REWARD_ROI)
+            wait_sec = 4.8 if round_idx == 0 else 2.4
+            frame, badges = cls._wait_daily_orbit_badge(runtime, badge_tpl, max_wait=wait_sec)
             if not badges:
                 break
             bx, by = badges[0]
