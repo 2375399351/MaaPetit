@@ -37,6 +37,7 @@ from bazaar_fishing_vision import (
     BAZAAR_RED_LINE_ROI,
     BazaarBridgeState,
     analyze_bazaar_bridge,
+    bazaar_cast_ellipse_ratio,
     bazaar_scene_motion,
     detect_bazaar_canal_fish,
 )
@@ -499,19 +500,19 @@ class BazaarBridgeFishingAction(CustomAction):
     ) -> None:
         """Take a tiny curb-side slide to center a far-lateral canal fish while preserving bridge anchor."""
         offset_x = fish.cx - 640.0
-        if abs(offset_x) <= 220.0:
+        if abs(offset_x) <= 165.0:
             return
         st = analyze_bazaar_bridge(runtime.capture())
         if not st.bridge_visible:
             return
 
-        if offset_x < -220.0:
+        if offset_x < -165.0:
             # Fish is far left -> slide left only if bridge won't leave the right reference band.
             if side == "left" and st.bridge_left_x is not None and st.bridge_left_x >= 1030:
                 return
             if side == "right" and st.bridge_right_x is not None and st.bridge_right_x >= 445:
                 return
-            dur = min(0.45, max(0.18, abs(offset_x) / 900.0))
+            dur = min(0.48, max(0.18, abs(offset_x) / 860.0))
             self._hold_key_timed(adapter, "left", dur)
         else:
             # Fish is far right -> slide right only if bridge won't leave the left reference band.
@@ -519,7 +520,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 return
             if side == "left" and st.bridge_left_x is not None and st.bridge_left_x <= 820:
                 return
-            dur = min(0.45, max(0.18, abs(offset_x) / 900.0))
+            dur = min(0.48, max(0.18, abs(offset_x) / 860.0))
             self._hold_key_timed(adapter, "right", dur)
 
         # Tap forward against the curb so the character squares back up facing the canal.
@@ -912,19 +913,32 @@ class BazaarBridgeFishingAction(CustomAction):
                 runtime.sleep(0.22)
                 fishes1 = detect_bazaar_canal_fish(runtime.capture(), active_side=side)
 
+            # Prefer fish inside the calibrated maximum cast ellipse (or bring laterally-offset
+            # fish into the cast arc via curb-side micro-slide); skip unreachable far-wall fish
+            # since the opposite bank will catch them effortlessly on the next half-cycle.
             candidates = [
                 f
                 for f in fishes1
-                if f.dist_to_player <= 540.0
+                if f.cy >= 136.0
+                and f.dist_to_player <= 540.0
                 and not any(math.hypot(f.cx - sx, f.cy - sy) <= 75.0 for sx, sy, _ in skip_zones)
             ]
+            # Sort inside-arc fish first, then laterally reachable fish closest to cast center.
+            candidates.sort(
+                key=lambda f: (
+                    0 if f.is_gold else 1,
+                    0 if bazaar_cast_ellipse_ratio(f.cx, f.cy) <= 1.05 else 1,
+                    bazaar_cast_ellipse_ratio(f.cx, f.cy),
+                )
+            )
             if not candidates:
                 runtime.log(f"{spot_label}当前无可抛竿鱼影，切换下一个点位。", detail=True)
                 return ("done", catches_added, casts_added, eats_added)
 
             target = candidates[0]
-            # Micro-slide along the stone curb if the fish sits far laterally, then refresh target.
-            if abs(target.cx - 640.0) > 220.0:
+            # Micro-slide along the stone curb if the fish lies near/outside the lateral edge of
+            # the cast ellipse, then refresh target coordinates before holding LMB.
+            if bazaar_cast_ellipse_ratio(target.cx, target.cy) > 0.95 and abs(target.cx - 640.0) > 175.0:
                 self._micro_slide_for_fish(runtime, adapter, side, target)
                 if runtime.stopped:
                     return ("stopped", catches_added, casts_added, eats_added)
@@ -932,12 +946,17 @@ class BazaarBridgeFishingAction(CustomAction):
                 refreshed = [
                     f
                     for f in refreshed
-                    if f.dist_to_player <= 520.0
+                    if f.cy >= 136.0
+                    and bazaar_cast_ellipse_ratio(f.cx, f.cy) <= 1.18
                     and not any(math.hypot(f.cx - sx, f.cy - sy) <= 75.0 for sx, sy, _ in skip_zones)
                 ]
                 if not refreshed:
                     continue
                 target = refreshed[0]
+            elif bazaar_cast_ellipse_ratio(target.cx, target.cy) > 1.18:
+                # Directly ahead yet beyond max cast arc (hugging far wall) -> leave for opposite bank.
+                skip_zones.append((target.cx, target.cy, task_time.monotonic() + 10.0))
+                continue
 
             gold_tag = "金边高品质" if target.is_gold else ""
             runtime.log(

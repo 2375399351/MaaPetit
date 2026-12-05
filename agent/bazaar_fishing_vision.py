@@ -30,6 +30,44 @@ from coastal_vision import FishShadow, PLAYER_SCREEN_CENTER
 # Bazaar top-down red-line bounds (canal water spans y ~ 95..460 across the upper half).
 BAZAAR_RED_LINE_ROI = (80, 95, 1120, 460)
 
+# Calibrated from live maximum-cast-arc screenshots at the Galactic Bazaar canal curb:
+# In normal top-down view (player feet near (640, 445), canal depth ~250 px), the castable
+# ellipse reaches ~96% of the canal depth straight ahead (R_y ~ 285 px) and ~365 px laterally
+# along the curb before requiring a curb-side micro-slide.
+BAZAAR_CAST_ORIGIN = (640.0, 445.0)
+BAZAAR_CAST_RX = 365.0
+BAZAAR_CAST_RY = 285.0
+
+
+def measure_far_wall_bottom_y(bgr: np.ndarray, water_mask: np.ndarray | None = None) -> float | None:
+    """Measure the bottom Y of the bright cobalt far underwater wall along the canal top."""
+    water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    hh = hsv[:, :, 0]
+    vv = hsv[:, :, 2]
+    wall_ys: list[int] = []
+    w = bgr.shape[1]
+    for xx in range(180, w - 180, 30):
+        col = (water[65:225, xx] > 0) & (hh[65:225, xx] >= 104) & (vv[65:225, xx] >= 162)
+        ys = np.nonzero(col)[0]
+        if ys.size >= 10:
+            wall_ys.append(65 + int(ys[-1]))
+    return float(np.median(wall_ys)) if len(wall_ys) >= 4 else None
+
+
+def bazaar_cast_ellipse_ratio(
+    cx: float,
+    cy: float,
+    *,
+    origin: tuple[float, float] = BAZAAR_CAST_ORIGIN,
+    rx: float = BAZAAR_CAST_RX,
+    ry: float = BAZAAR_CAST_RY,
+) -> float:
+    """Return normalized squared elliptical distance `<= 1.0` when inside the single-spot cast arc."""
+    dx = (cx - origin[0]) / rx
+    dy = (cy - origin[1]) / ry
+    return float(dx * dx + dy * dy)
+
 
 @dataclass(frozen=True)
 class BazaarBridgeState:
@@ -342,10 +380,14 @@ def detect_bazaar_canal_fish(
     else:
         dist_bridge = np.full((h, w), 999.0, dtype=np.float32)
 
+    # Measure far vertical underwater wall waterline (zoom-invariant across normal & held-LMB aim views).
+    far_wall_y = measure_far_wall_bottom_y(bgr, water_mask=water)
+    pier_y_cut = int(round(far_wall_y + 32.0)) if far_wall_y is not None else 152
+
     # Exclude bridge structure clearance (24px) and the vertical arch support piers under the
-    # bridge overhang along the far underwater wall (y <= 152 within 92px of the bridge arch).
+    # bridge overhang along the far underwater wall (works in both normal and 1.7x zoomed aim view).
     arch_pier_zone = np.zeros((h, w), dtype=bool)
-    arch_pier_zone[:152, :] = dist_bridge[:152, :] <= 92.0
+    arch_pier_zone[: min(h, pier_y_cut), :] = dist_bridge[: min(h, pier_y_cut), :] <= 145.0
 
     search_u8 = (
         (dist_water_edge >= 6.0)
@@ -353,12 +395,17 @@ def detect_bazaar_canal_fish(
         & (~arch_pier_zone)
         & (hud == 0)
     ).astype(np.uint8) * 255
+    # Exclude unreachable strip hugging the far vertical underwater wall (fish there are outside
+    # the maximum cast arc from this bank and will be right in front of us from the opposite bank).
+    if far_wall_y is not None:
+        wall_cut = max(92, int(round(far_wall_y - 2.0)))
+        search_u8[:wall_cut, :] = 0
     # Exclude player head/body and fixed own-nickname strip directly above the player's hat
     # (keep y >= 332 open outside the head circle so near-curb fish beside the player stay visible).
     px_i, py_i = int(round(player_xy[0])), int(round(player_xy[1]))
     cv2.circle(search_u8, (px_i, py_i), 56, 0, -1)
     search_u8[max(0, py_i - 128) : max(0, py_i - 90), max(0, px_i - 72) : min(w, px_i + 72)] = 0
-    search_u8[480:, :] = 0
+    search_u8[520:, :] = 0
 
     # Restrict to the active side of the bridge when fishing at a corner spot.
     bridge_state = analyze_bazaar_bridge(bgr, water_mask=water, bridge_mask=bridge) if active_side else None
@@ -403,11 +450,13 @@ def detect_bazaar_canal_fish(
         raw_px = int(np.sum(sub))
         if raw_px < 55 or raw_px > 4500:
             continue
-        # Reject dark anti-aliased halos around floating multiplayer nickname text over water.
-        box_r = r[y : y + bh, x : x + bw]
+        # Reject dark anti-aliased halos around floating yellow player nicknames over water
+        # (bright yellow text has R>=185, G>=185, B<=175, cleanly disjoint from cyan-white
+        # cast reticle rings so fish underneath reticle trails stay visible while aiming).
+        box_b = b[y : y + bh, x : x + bw]
         box_g = g[y : y + bh, x : x + bw]
-        box_v = vv[y : y + bh, x : x + bw]
-        if int(np.count_nonzero((box_r >= 155.0) & (box_g >= 155.0) & (box_v >= 195.0))) >= 12:
+        box_r = r[y : y + bh, x : x + bw]
+        if int(np.count_nonzero((box_r >= 185.0) & (box_g >= 185.0) & (box_b <= 175.0))) >= 8:
             continue
         ys, xs = np.nonzero(sub)
         cx = x + float(np.mean(xs))
@@ -478,6 +527,11 @@ def detect_bazaar_canal_fish(
             rxs = np.clip(np.round(cx + pad_r * rcos).astype(int), 0, w - 1)
             rys = np.clip(np.round(cy + pad_r * rsin).astype(int), 0, h - 1)
             if float(np.mean(water[rys, rxs] > 0)) < 0.65:
+                continue
+            # Reject floating yellow player nicknames hovering directly above the curb/player head:
+            # real swimming gold fish remain surrounded by water underneath as well.
+            bottom_arc = rsin >= 0.55
+            if float(np.mean(water[rys[bottom_arc], rxs[bottom_arc]] > 0)) < 0.60:
                 continue
             if float(np.mean(rb_diff[rys, rxs])) > -30.0:
                 continue

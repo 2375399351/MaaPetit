@@ -1021,6 +1021,7 @@ def aim_and_cast_reticle(
     sweep_step = 0
     sweeping = (not strict) and (target_x is None)
     hit_cast = False
+    first_live_snap = fish_detector is not None
     last_frame = runtime.capture()
 
     set_left_hold(adapter, True, allow_background=False)
@@ -1066,7 +1067,19 @@ def aim_and_cast_reticle(
                     all_fishes = detect_fish_shadows(frame, ocean_mask=ocean)
                 fishes = select_fish_shadows(all_fishes, quality_policy)
                 if fishes:
-                    if target_x is not None and target_y is not None:
+                    if first_live_snap:
+                        # Holding LMB zooms and pans the aiming camera (~1.7x in Bazaar canal),
+                        # so re-anchor onto the closest live fish to the reticle on the first aim frame.
+                        first_live_snap = False
+                        picked = min(
+                            fishes,
+                            key=lambda f: (0 if f.is_gold else 1, math.hypot(f.cx - ret.cx, f.cy - ret.cy)),
+                        )
+                        target_x, target_y = picked.cx, picked.cy
+                        target_is_gold = picked.is_gold
+                        fish_vx, fish_vy = 0.0, 0.0
+                        last_fish_at = now_t
+                    elif target_x is not None and target_y is not None:
                         if quality_policy == "gold_priority" and not target_is_gold and fishes[0].is_gold:
                             target_x, target_y = fishes[0].cx, fishes[0].cy
                             target_is_gold = True
@@ -1077,7 +1090,7 @@ def aim_and_cast_reticle(
                                 fishes,
                                 key=lambda f: math.hypot(f.cx - target_x, f.cy - target_y),
                             )
-                            if math.hypot(nearest.cx - target_x, nearest.cy - target_y) <= 180.0:
+                            if math.hypot(nearest.cx - target_x, nearest.cy - target_y) <= 210.0:
                                 dt_f = now_t - last_fish_at
                                 if 0.04 <= dt_f <= 0.60:
                                     inst_vx = (nearest.cx - target_x) / dt_f
