@@ -735,9 +735,9 @@ class BazaarBridgeFishingAction(CustomAction):
         if runtime.stopped:
             return False
 
-        # Rotate camera ~180 deg clockwise and lock ONLY once the bridge sweeps into screen center
-        # (`460 <= cx <= 710`: right edge <=710 prevents early ~140-deg lock while entering from the
-        # right, and 250 px window width guarantees 95-count scan steps can never step over it).
+        # Phase 1: Pure in-place 180-deg camera turn (NEVER press W/A/S/D while rotating!).
+        # Lock ONLY once the bridge sweeps all the way into screen center (`460 <= cx <= 710`)
+        # with canal water visible on BOTH sides (`>= 0.05`) and near-level pose (`|yaw| <= 20`).
         def _is_true_bridge_front(s: BazaarBridgeState) -> bool:
             return (
                 s.bridge_visible
@@ -746,6 +746,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 and 460.0 <= s.bridge_cx <= 710.0
                 and s.water_left_ratio >= 0.05
                 and s.water_right_ratio >= 0.05
+                and abs(s.pose_yaw_deg) <= 20.0
             )
 
         runtime.sleep(0.08)
@@ -758,7 +759,7 @@ class BazaarBridgeFishingAction(CustomAction):
             runtime.sleep(0.045)
 
         locked = False
-        squish_recovered = False
+        squish_angle_seen = False
         for _ in range(36):
             if runtime.stopped:
                 return False
@@ -768,21 +769,24 @@ class BazaarBridgeFishingAction(CustomAction):
             if _is_true_bridge_front(st):
                 locked = True
                 break
-            # Recovery if a building behind the player (e.g. Wild Coffee) pushed the third-person
-            # camera close in so only the purple bridge rail peeks at the very top edge:
-            # step forward toward the bridge to clear the building wall and restore camera zoom.
+            # Track ONLY genuine building-squished camera frames (zero bridge/water visible below
+            # y=85, with purple bridge rail peeking strictly at the very top edge). Never move
+            # forward mid-turn when the normal bridge is already visible!
             if (
-                not squish_recovered
-                and st.top_edge_bridge_px >= 2200
+                not squish_angle_seen
+                and not st.bridge_visible
+                and st.water_left_ratio < 0.03
+                and st.water_right_ratio < 0.03
+                and st.top_edge_bridge_px >= 2500
                 and st.top_edge_bridge_cx is not None
-                and 420.0 <= st.top_edge_bridge_cx <= 780.0
+                and 460.0 <= st.top_edge_bridge_cx <= 780.0
             ):
-                squish_recovered = True
+                squish_angle_seen = True
                 err_top = st.top_edge_bridge_cx - 640.0
                 if abs(err_top) > 55.0:
                     relative_camera(
                         runtime.controller,
-                        int(max(-160, min(160, round(err_top * 0.25)))),
+                        int(max(-150, min(150, round(err_top * 0.25)))),
                         0,
                     )
                     runtime.sleep(0.08)
@@ -795,24 +799,30 @@ class BazaarBridgeFishingAction(CustomAction):
             relative_camera(runtime.controller, 95, 0)
             runtime.sleep(0.06)
 
+        # Phase 2: After completing the 180-deg turn, square yaw and adjust distance to entrance.
         self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=180)
         if locked:
-            st = self._align_yaw_to_bridge(runtime, adapter)
-            # If we stopped slightly far out on the plaza, walk forward to standard entrance range.
-            if st.bridge_visible and st.bridge_bottom_y is not None and st.bridge_bottom_y < 365:
-                fwd_start = task_time.monotonic()
-                adapter._down(fwd_b)
-                try:
-                    while (task_time.monotonic() - fwd_start) < 1.8 and not runtime.stopped:
-                        runtime.sleep(0.08)
-                        st = analyze_bazaar_bridge(runtime.capture())
-                        if not st.bridge_visible or (
-                            st.bridge_bottom_y is not None and st.bridge_bottom_y >= 380
-                        ):
-                            break
-                finally:
-                    adapter._up(fwd_b)
-                self._align_yaw_to_bridge(runtime, adapter)
+            st = self._align_yaw_to_bridge(runtime, adapter, center_bridge=True)
+            if st.bridge_visible and st.bridge_bottom_y is not None:
+                if st.bridge_bottom_y < 355:
+                    # Slightly far out on the plaza -> walk gently forward to entrance range.
+                    fwd_start = task_time.monotonic()
+                    adapter._down(fwd_b)
+                    try:
+                        while (task_time.monotonic() - fwd_start) < 1.6 and not runtime.stopped:
+                            runtime.sleep(0.08)
+                            st = analyze_bazaar_bridge(runtime.capture())
+                            if not st.bridge_visible or (
+                                st.bridge_bottom_y is not None and st.bridge_bottom_y >= 380
+                            ):
+                                break
+                    finally:
+                        adapter._up(fwd_b)
+                    self._align_yaw_to_bridge(runtime, adapter, center_bridge=True)
+                elif st.bridge_bottom_y > 490:
+                    # Slightly too close to the stairs -> back cleanly to standard entrance range.
+                    self._step_back_from_curb(runtime, adapter, target_bridge_by=425, max_seconds=0.9)
+                    self._align_yaw_to_bridge(runtime, adapter, center_bridge=True)
         return locked
 
     def _finish_cast_and_reel(
