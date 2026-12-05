@@ -435,15 +435,22 @@ class TestCoastalOnlineAdaptation(unittest.TestCase):
         self.assertGreater(t2.global_scale, t2.MIN_SCALE)
         self.assertGreater(t2.branch_scale("primary"), t2.MIN_SCALE)
 
-        # 3 consecutive multi-angle rejections gently nudge only the candidate's branch.
+        # Mixed-branch rejections must not attribute earlier rejects to a different branch.
         t3 = cv_mod.CoastalAdaptiveTracker()
-        cand = _fish(400, 300, dist=180, source="day_neutral")
-        self.assertIsNone(t3.record_verify_result(verified=False, candidate=cand, now=1.0))
-        self.assertIsNone(t3.record_verify_result(verified=False, candidate=cand, now=2.0))
-        v_note = t3.record_verify_result(verified=False, candidate=cand, now=3.0)
+        cand_day = _fish(400, 300, dist=180, source="day_neutral")
+        cand_rim = _fish(420, 310, dist=180, source="night_rim")
+        self.assertIsNone(t3.record_verify_result(verified=False, candidate=cand_day, now=1.0))
+        self.assertIsNone(t3.record_verify_result(verified=False, candidate=cand_day, now=2.0))
+        self.assertIsNone(t3.record_verify_result(verified=False, candidate=cand_rim, now=3.0))
+        self.assertEqual(t3.branch_scale("night_rim"), 1.0)
+        self.assertEqual(t3.branch_scale("day_neutral"), 1.0)
+        # 3 consecutive rejections from the same branch gently tighten only that branch.
+        self.assertIsNone(t3.record_verify_result(verified=False, candidate=cand_rim, now=4.0))
+        v_note = t3.record_verify_result(verified=False, candidate=cand_rim, now=5.0)
         self.assertIsNotNone(v_note)
-        self.assertGreater(t3.branch_scale("day_neutral"), 1.0)
+        self.assertGreater(t3.branch_scale("night_rim"), 1.0)
         self.assertEqual(t3.branch_scale("primary"), 1.0)
+        self.assertEqual(t3.branch_scale("day_neutral"), 1.0)
 
     def test_aim_and_cast_reticle_reports_cancel_reason_and_rejected_sources(self) -> None:
         rt = SimpleNamespace(

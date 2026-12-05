@@ -733,14 +733,12 @@ class CoastalFishingAction(CustomAction):
                 sampler.maybe_capture_lighting_shift(frame)
 
                 # 6. Scan open ocean for castable fish shadows.
-                fishes = (
-                    select_fish_shadows(
-                        detect_fish_shadows(frame, ocean_mask=ocean, tracker=adaptive_tracker),
-                        target_quality=target_quality,
-                    )
+                raw_fishes = (
+                    detect_fish_shadows(frame, ocean_mask=ocean, tracker=adaptive_tracker)
                     if now >= skip_fish_until
                     else []
                 )
+                fishes = select_fish_shadows(raw_fishes, target_quality=target_quality)
                 castable = [
                     f
                     for f in fishes
@@ -910,7 +908,7 @@ class CoastalFishingAction(CustomAction):
                 patrol_adapt_note = adaptive_tracker.record_patrol_tick(
                     now,
                     ocean_ratio=coast.ocean_ratio,
-                    had_candidates=bool(castable),
+                    had_candidates=bool(raw_fishes) or (now < skip_fish_until),
                 )
                 if patrol_adapt_note:
                     runtime.log(patrol_adapt_note, detail=True)

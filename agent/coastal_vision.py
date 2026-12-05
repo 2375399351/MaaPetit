@@ -222,6 +222,7 @@ class CoastalAdaptiveTracker:
         self.hit_count: int = 0
         self.false_positive_count: int = 0
         self.verify_reject_streak: int = 0
+        self._verify_reject_source: str | None = None
         self.last_activity_at: float | None = None
         self.last_relax_at: float | None = None
         self._last_calib_v: float | None = None
@@ -390,14 +391,20 @@ class CoastalAdaptiveTracker:
         """Slightly tighten a branch if multi-angle verification rejects 3 candidates in a row."""
         if verified:
             self.verify_reject_streak = 0
+            self._verify_reject_source = None
             if now is not None:
                 self.last_activity_at = now
             return None
-        self.verify_reject_streak += 1
+        src = candidate.source if candidate is not None else "primary"
+        if self._verify_reject_source == src:
+            self.verify_reject_streak += 1
+        else:
+            self._verify_reject_source = src
+            self.verify_reject_streak = 1
         if self.verify_reject_streak < 3:
             return None
         self.verify_reject_streak = 0
-        src = candidate.source if candidate is not None else "primary"
+        self._verify_reject_source = None
         prev = self.branch_scale(src)
         cur_bias = self.branch_bias.get(src, 1.0)
         self.branch_bias[src] = min(1.30, round(cur_bias + 0.04, 4))
@@ -430,6 +437,7 @@ class CoastalAdaptiveTracker:
         if aim_res.status == "hit_cast":
             self.hit_count += 1
             self.verify_reject_streak = 0
+            self._verify_reject_source = None
             if now is not None:
                 self.last_activity_at = now
                 self.last_relax_at = None
