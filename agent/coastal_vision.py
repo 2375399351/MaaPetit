@@ -302,6 +302,53 @@ def segment_open_ocean(bgr: np.ndarray) -> np.ndarray:
             return muted_ocean
         if strict_area == 0:
             return muted_ocean
+
+    # Sunset/dusk fallback: warm magenta/amber sky reflection lifts ocean R/B to 0.60..1.15
+    # and drops saturation to 18..110 while deep water remains cool-slate relative to green
+    # (B - G >= 4, H >= 95, V in [30, 108]), cleanly separated from red sunset sand (R >> B,
+    # B < G), green shallow reef/grass (G >= B), and bright pink/white sunset surf foam.
+    if strict_area < 20000:
+        dusk_core = (
+            (hh >= 95)
+            & (ss >= 14)
+            & (ss <= 155)
+            & (vv >= 30.0)
+            & (vv <= 108.0)
+            & ((b - g) >= 4.0)
+            & ((r - b) <= 18.0)
+        ).astype(np.uint8) * 255
+        dusk_foam = ((vv >= 106.0) & (ss <= 135) & ((b - g) >= 0.0)).astype(np.uint8) * 255
+        # Remove tiny 2-4px floating firefly/petal specks before dilating real surf foam bands.
+        dusk_foam = cv2.morphologyEx(
+            dusk_foam, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        )
+        if int(np.count_nonzero(dusk_foam)) >= 200:
+            dusk_foam = cv2.dilate(
+                dusk_foam, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+            )
+            dusk_core[dusk_foam > 0] = 0
+        dusk_core = cv2.morphologyEx(
+            dusk_core, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        )
+        num_d, lbl_d, st_d, _ = cv2.connectedComponentsWithStats(dusk_core)
+        dusk_ocean = np.zeros_like(dusk_core)
+        for lbl in range(1, num_d):
+            if st_d[lbl, cv2.CC_STAT_AREA] >= 12000:
+                dusk_ocean[lbl_d == lbl] = 255
+        if int(np.count_nonzero(dusk_ocean)) >= max(20000, strict_area * 2):
+            dusk_ocean = cv2.morphologyEx(
+                dusk_ocean, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
+            )
+            dusk_ocean[dusk_foam > 0] = 0
+            inv_d = cv2.bitwise_not(dusk_ocean)
+            nh_d, lh_d, sh_d, _ = cv2.connectedComponentsWithStats(inv_d)
+            for lbl in range(1, nh_d):
+                if sh_d[lbl, cv2.CC_STAT_AREA] <= 20000:
+                    x, y, bw, bh, _ = sh_d[lbl]
+                    if x > 0 and y > 0 and x + bw < fw and y + bh < fh:
+                        if float(np.mean(dusk_foam[lh_d == lbl] > 0)) < 0.25:
+                            dusk_ocean[lh_d == lbl] = 255
+            return dusk_ocean
     return ocean
 
 
@@ -692,6 +739,94 @@ def detect_fish_shadows(
                         box=(int(x), int(y), int(bw), int(bh)),
                         dist_to_player=dist,
                         is_gold=True,
+                    )
+                )
+
+    # Secondary branch C: dusk/sunset cool-chroma fish silhouettes in warm-reflected water.
+    # Under dusk/sunset lighting, red/magenta sky reflection mutes the ocean surface
+    # (ocean R/B >= 0.48, S ~ 30..90), while underwater fish silhouettes suppress sky glare
+    # and stand out as noticeably more saturated, cooler steel-blue islands (`S - bg_S`,
+    # `(B - R) - bg_(B - R)`) even when their luminance V matches or slightly exceeds water.
+    if ocean_r_med >= 0.48 and int(np.count_nonzero(ocean_px)) >= 15000:
+        br = b - r
+        w_dusk = (ocean_px & (vv >= 30.0) & (vv <= 108.0)).astype(np.float32)
+        den_d = cv2.GaussianBlur(w_dusk, (0, 0), sigmaX=30.0, sigmaY=30.0)
+        bg_s_d = np.where(
+            den_d > 0.05,
+            cv2.GaussianBlur(ss * w_dusk, (0, 0), sigmaX=30.0, sigmaY=30.0) / np.maximum(den_d, 1e-4),
+            ss,
+        )
+        bg_br_d = np.where(
+            den_d > 0.05,
+            cv2.GaussianBlur(br * w_dusk, (0, 0), sigmaX=30.0, sigmaY=30.0) / np.maximum(den_d, 1e-4),
+            br,
+        )
+        s_boost = ss - bg_s_d
+        br_boost = br - bg_br_d
+
+        search_dusk = (dist_from_shore >= 10.0) & (hud == 0)
+        search_dusk[:95, :] = False
+        if max_y < h:
+            search_dusk[max_y:, :] = False
+        dusk_px = (
+            search_dusk
+            & (hh >= 97.0)
+            & (hh <= 118.0)
+            & (ss >= 58.0)
+            & (vv >= 40.0)
+            & (vv <= 105.0)
+            & (s_boost >= 16.0)
+            & (br_boost >= 7.0)
+            & ((b - g) >= 11.0)
+        ).astype(np.uint8) * 255
+        dusk_px = cv2.morphologyEx(
+            dusk_px, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        )
+        if int(np.count_nonzero(dusk_px)) >= 75:
+            dusk_grouped = cv2.dilate(
+                dusk_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
+            )
+            dk_num, dk_labels, dk_stats, _ = cv2.connectedComponentsWithStats(dusk_grouped)
+            for lbl in range(1, dk_num):
+                x, y, bw, bh, _ = dk_stats[lbl]
+                if max(bw, bh) > 200:
+                    continue
+                sub_raw = (dusk_px[y : y + bh, x : x + bw] > 0) & (
+                    dk_labels[y : y + bh, x : x + bw] == lbl
+                )
+                raw_px = int(np.sum(sub_raw))
+                if raw_px < 75 or raw_px > 4500:
+                    continue
+                ys, xs = np.nonzero(sub_raw)
+                cx = x + float(np.mean(xs))
+                cy = y + float(np.mean(ys))
+                peak_s = float(np.percentile(s_boost[y + ys, x + xs], 90))
+                peak_br = float(np.percentile(br_boost[y + ys, x + xs], 90))
+                if peak_s < 24.0 or peak_br < 10.0:
+                    continue
+                pad_r = max(28, int(max(bw, bh) * 0.55) + 14)
+                rxs = np.clip(np.round(cx + pad_r * ring_cos).astype(int), 0, w - 1)
+                rys = np.clip(np.round(cy + pad_r * ring_sin).astype(int), 0, h - 1)
+                oc_ring_mask = ocean[rys, rxs] > 0
+                if float(np.mean(oc_ring_mask)) < 0.70:
+                    continue
+                body_s = float(np.median(ss[y + ys, x + xs]))
+                body_br = float(np.median(br[y + ys, x + xs]))
+                ring_s_p75 = float(np.percentile(ss[rys[oc_ring_mask], rxs[oc_ring_mask]], 75))
+                ring_br_p75 = float(np.percentile(br[rys[oc_ring_mask], rxs[oc_ring_mask]], 75))
+                if (body_s - ring_s_p75) < 14.0 or (body_br - ring_br_p75) < 6.0:
+                    continue
+                if any(float(np.hypot(existing.cx - cx, existing.cy - cy)) <= 45.0 for existing in candidates):
+                    continue
+                dist = float(np.hypot(cx - px0, cy - py0))
+                candidates.append(
+                    FishShadow(
+                        cx=cx,
+                        cy=cy,
+                        area_px=raw_px,
+                        peak_contrast=peak_s,
+                        box=(int(x), int(y), int(bw), int(bh)),
+                        dist_to_player=dist,
                     )
                 )
 

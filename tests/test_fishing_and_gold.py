@@ -287,6 +287,32 @@ class TestGoldFishTargetFiltering(unittest.TestCase):
         self.assertEqual(len(fishes), 1)
         self.assertGreater(fishes[0].cx, 850.0)
 
+    def test_sunset_dusk_ocean_and_cool_chroma_fish_detection(self) -> None:
+        if not hasattr(cv_mod.cv2, "cvtColor"):
+            self.skipTest("requires real OpenCV runtime")
+        # Synthetic sunset coastal scene: warm red sunset beach on left, pink surf band,
+        # green shallow reef strip, dark slate-violet sunset ocean on right with a cooler,
+        # more saturated steel-blue fish silhouette matching ocean brightness.
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[:, :360] = (68, 62, 138)  # warm red sunset beach (R >> B)
+        frame[:, 360:430] = (145, 118, 138)  # bright pink-lavender sunset surf foam
+        frame[:, 430:560] = (62, 92, 48)  # green shallow reef (G > B)
+        frame[:, 560:] = (64, 52, 46)  # muted slate-violet sunset deep ocean (R/B ~ 0.72)
+
+        # Real sunset fish: same/similar brightness V, stronger blue chroma & saturation.
+        cv_mod.cv2.ellipse(frame, (920, 300), (36, 16), 0, 0, 360, (74, 56, 36), -1)
+
+        ocean = cv_mod.segment_open_ocean(frame)
+        fishes = cv_mod.detect_fish_shadows(frame, ocean_mask=ocean)
+
+        self.assertEqual(int(ocean[360, 200]), 0)  # beach excluded
+        self.assertEqual(int(ocean[360, 395]), 0)  # pink surf foam excluded
+        self.assertEqual(int(ocean[360, 500]), 0)  # green reef excluded
+        self.assertEqual(int(ocean[360, 920]), 255)  # dusk deep ocean segmented
+        self.assertEqual(len(fishes), 1)
+        self.assertAlmostEqual(fishes[0].cx, 920.0, delta=15.0)
+        self.assertAlmostEqual(fishes[0].cy, 300.0, delta=15.0)
+
 
 if __name__ == "__main__":
     unittest.main()
