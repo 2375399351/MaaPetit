@@ -20,11 +20,14 @@ deck retained in frame as a stable geometric reference:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
+from pathlib import Path
 
 import cv2
 import numpy as np
 
 from coastal_vision import FishShadow, PLAYER_SCREEN_CENTER
+from daily.runtime import RESOURCE
 
 
 # Bazaar top-down red-line bounds (canal water spans y ~ 95..460 across the upper half).
@@ -755,3 +758,177 @@ def detect_bazaar_bobber(
         if best is None or raw_px > best[2]:
             best = (cx, cy, raw_px)
     return (best[0], best[1]) if best is not None else None
+
+
+@dataclass(frozen=True)
+class BazaarPose:
+    """Metric 2D rigid pose `(x, y, yaw_deg)` of the player in unified bridge coordinates.
+
+    Coordinate convention (Bird's-Eye ground units, ~70 px per meter):
+    - Origin `(0, 0)`: geometric center of the arched Galactic Bazaar canal bridge.
+    - `+X`: East (right when facing North); `-X`: West.
+    - `+Y`: North (toward Wild Coffee); `-Y`: South (toward UNO plaza).
+    - `yaw_deg` in `[-180, 180]`: `0` = facing North, `+90` = East, `+-180` = South, `-90` = West.
+    """
+
+    x: float
+    y: float
+    yaw_deg: float
+    inliers: int
+    keyframe: str
+
+
+def wrap_angle_deg(angle_deg: float) -> float:
+    """Wrap any angle in degrees into `[-180, 180]`."""
+    return ((angle_deg + 180.0) % 360.0) - 180.0
+
+
+def world_delta_to_camera(
+    dx_w: float,
+    dy_w: float,
+    yaw_deg: float,
+) -> tuple[float, float]:
+    """Project a world displacement `(dx_w, dy_w)` into camera axes `(move_right, move_forward)`."""
+    rad = math.radians(yaw_deg)
+    c = math.cos(rad)
+    s = math.sin(rad)
+    move_right = dx_w * c - dy_w * s
+    move_forward = dx_w * s + dy_w * c
+    return (move_right, move_forward)
+
+
+class BazaarBridgeLocalizer:
+    """Bird's-Eye IPM + CLAHE-SIFT 3-DOF visual pose estimator around the Bazaar bridge."""
+
+    def __init__(self, atlas_path: Path = RESOURCE / "data" / "bazaar_bridge_atlas.npz"):
+        self._atlas_path = atlas_path
+        self._h_ipm: np.ndarray | None = None
+        self._p_be: tuple[float, float] = (402.7, 323.5)
+        self._keyframes: list[tuple[str, tuple[float, float, float], np.ndarray, np.ndarray]] = []
+        self._sift = cv2.SIFT_create(nfeatures=750, contrastThreshold=0.025, edgeThreshold=12)
+        self._clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+        self._bf = cv2.BFMatcher(cv2.NORM_L2)
+        self._load_atlas()
+
+    def _load_atlas(self) -> None:
+        if not self._atlas_path.is_file():
+            return
+        with np.load(str(self._atlas_path), allow_pickle=False) as data:
+            self._h_ipm = np.asarray(data["h_ipm"], dtype=np.float32)
+            p_be = np.asarray(data["p_be"], dtype=np.float32).reshape(-1)
+            self._p_be = (float(p_be[0]), float(p_be[1]))
+            names = [str(n) for n in data["names"]]
+            poses = np.asarray(data["poses"], dtype=np.float32)
+            for idx, name in enumerate(names):
+                pts = np.asarray(data[f"pts_{name}"], dtype=np.float32)
+                desc = np.asarray(data[f"desc_{name}"], dtype=np.uint8).astype(np.float32)
+                pose = (float(poses[idx, 0]), float(poses[idx, 1]), float(poses[idx, 2]))
+                if len(pts) >= 10:
+                    self._keyframes.append((name, pose, pts, desc))
+
+    @property
+    def ready(self) -> bool:
+        return self._h_ipm is not None and bool(self._keyframes)
+
+    def _extract_bev_features(self, bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
+        assert self._h_ipm is not None
+        im = bgr if (bgr.shape[1] == 1280 and bgr.shape[0] == 720) else cv2.resize(bgr, (1280, 720))
+        mask = np.full((720, 1280), 255, dtype=np.uint8)
+        mask[:92, :180] = 0
+        mask[:230, :205] = 0
+        mask[:92, 830:] = 0
+        mask[610:, :220] = 0
+        mask[515:, 955:] = 0
+        cv2.circle(mask, (640, 410), 84, 0, -1)
+        hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
+        water = (
+            (hsv[:, :, 0] >= 92)
+            & (hsv[:, :, 0] <= 110)
+            & (hsv[:, :, 1] >= 190)
+            & (im[:, :, 2] <= 25)
+        )
+        mask[water] = 0
+        bev = cv2.warpPerspective(im, self._h_ipm, (800, 600), flags=cv2.INTER_LINEAR)
+        m_bev = cv2.warpPerspective(mask, self._h_ipm, (800, 600), flags=cv2.INTER_NEAREST)
+        m_bev = cv2.erode(m_bev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        gray = self._clahe.apply(cv2.cvtColor(bev, cv2.COLOR_BGR2GRAY))
+        kps, desc = self._sift.detectAndCompute(gray, m_bev)
+        if not kps or desc is None:
+            return (np.zeros((0, 2), dtype=np.float32), None)
+        pts = np.float32([k.pt for k in kps])
+        return (pts, np.asarray(desc, dtype=np.float32))
+
+    def _match_keyframe(
+        self,
+        qpts: np.ndarray,
+        qdesc: np.ndarray,
+        kf: tuple[str, tuple[float, float, float], np.ndarray, np.ndarray],
+        *,
+        min_inliers: int,
+    ) -> BazaarPose | None:
+        name, (xk, yk, yawk), rpts, rdesc = kf
+        matches = self._bf.knnMatch(qdesc, rdesc, k=2)
+        good = [m[0] for m in matches if len(m) == 2 and m[0].distance < 0.78 * m[1].distance]
+        if len(good) < max(8, min_inliers):
+            return None
+        p1 = qpts[[m.queryIdx for m in good]].reshape(-1, 1, 2)
+        p2 = rpts[[m.trainIdx for m in good]].reshape(-1, 1, 2)
+        M, inl = cv2.estimateAffinePartial2D(
+            p1, p2, method=cv2.RANSAC, ransacReprojThreshold=5.5, maxIters=500
+        )
+        if M is None or inl is None:
+            return None
+        n_in = int(np.sum(inl))
+        sc = float(math.hypot(M[0, 0], M[0, 1]))
+        if n_in < min_inliers or not (0.72 <= sc <= 1.38):
+            return None
+
+        qx0, qy0 = self._p_be
+        rx0 = float(M[0, 0] * qx0 + M[0, 1] * qy0 + M[0, 2])
+        ry0 = float(M[1, 0] * qx0 + M[1, 1] * qy0 + M[1, 2])
+        rx1 = float(M[0, 0] * qx0 + M[0, 1] * (qy0 - 50.0) + M[0, 2])
+        ry1 = float(M[1, 0] * qx0 + M[1, 1] * (qy0 - 50.0) + M[1, 2])
+
+        du = rx0 - qx0
+        dfwd = -(ry0 - qy0)
+        rel_yaw = float(math.degrees(math.atan2(rx1 - rx0, -(ry1 - ry0))))
+        rad = math.radians(yawk)
+        wx = xk + du * math.cos(rad) + dfwd * math.sin(rad)
+        wy = yk - du * math.sin(rad) + dfwd * math.cos(rad)
+        wyaw = wrap_angle_deg(yawk + rel_yaw)
+        # Sanity bound within the Bazaar bridge plaza neighborhood.
+        if abs(wx) > 950.0 or abs(wy) > 950.0:
+            return None
+        return BazaarPose(x=wx, y=wy, yaw_deg=wyaw, inliers=n_in, keyframe=name)
+
+    def estimate_pose(
+        self,
+        bgr: np.ndarray,
+        *,
+        hint_xy: tuple[float, float] | None = None,
+        min_inliers: int = 10,
+    ) -> BazaarPose | None:
+        """Estimate exact player world pose `(x, y, yaw_deg)` in unified bridge coordinates."""
+        if not self.ready:
+            return None
+        qpts, qdesc = self._extract_bev_features(bgr)
+        if qdesc is None or len(qpts) < min_inliers:
+            return None
+
+        ordered = self._keyframes
+        if hint_xy is not None:
+            hx, hy = hint_xy
+            ordered = sorted(
+                self._keyframes,
+                key=lambda k: (k[1][0] - hx) ** 2 + (k[1][1] - hy) ** 2,
+            )
+
+        best: BazaarPose | None = None
+        for idx, kf in enumerate(ordered):
+            cand = self._match_keyframe(qpts, qdesc, kf, min_inliers=min_inliers)
+            if cand is not None and (best is None or cand.inliers > best.inliers):
+                best = cand
+            # Fast early exit when a nearby hinted keyframe already locks strongly (~25 ms).
+            if hint_xy is not None and idx >= 3 and best is not None and best.inliers >= 22:
+                break
+        return best
