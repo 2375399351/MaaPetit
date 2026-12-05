@@ -24,8 +24,18 @@ from collections import Counter
 
 from maa.custom_action import CustomAction
 
+from bazaar_fishing_vision import (
+    detect_bazaar_canal_fish,
+    is_bazaar_canal_water,
+    segment_bazaar_canal,
+)
 from client_config import parse_custom_param
-from coastal_vision import CoastalVision, aim_and_cast_reticle, normalize_fish_target_quality
+from coastal_vision import (
+    CoastalVision,
+    aim_and_cast_reticle,
+    detect_fish_shadows,
+    normalize_fish_target_quality,
+)
 from daily.exploration import DialogueDetector
 from daily.runtime import Runtime
 from fishing_vision import (
@@ -225,6 +235,12 @@ class FishingAction(CustomAction):
                     casts += 1
                 else:
                     if aim_enabled:
+                        def _detect_stationary_fish(frame):
+                            bazaar_water = segment_bazaar_canal(frame)
+                            if is_bazaar_canal_water(frame, water_mask=bazaar_water):
+                                return detect_bazaar_canal_fish(frame, water_mask=bazaar_water)
+                            return detect_fish_shadows(frame)
+
                         aim_res = aim_and_cast_reticle(
                             runtime,
                             adapter,
@@ -233,6 +249,7 @@ class FishingAction(CustomAction):
                             mode="stationary",
                             fallback_hold_s=cast_hold,
                             target_quality=target_quality,
+                            fish_detector=_detect_stationary_fish,
                         )
                         if aim_res.status == "stopped" or runtime.stopped:
                             return False

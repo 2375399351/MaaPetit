@@ -99,8 +99,9 @@ def build_bazaar_hud_mask(h: int, w: int) -> np.ndarray:
     """Mask static HUD corners in 1280x720 Galactic Bazaar without clipping canal fish."""
     hud = np.zeros((h, w), dtype=np.uint8)
     hud[:92, :] = 255
-    # Left memo panel ends around y=226, x=202; keep y>=228 open so far-left canal fish stay visible.
-    hud[:226, :204] = 255
+    # Left memo/quest panel spans y<226, x<300 (active quest titles extend past x=204);
+    # keep y>=226 open so far-left canal fish stay visible.
+    hud[:226, :300] = 255
     hud[615:, :215] = 255
     hud[520:, 960:] = 255
     return hud
@@ -600,13 +601,16 @@ def detect_bazaar_canal_fish(
         candidates = merged_dark
 
     # Secondary branch: glowing gold-rimmed high-quality fish inside the cool royal-blue canal.
+    # Emissive golden rims blended over royal-blue water produce chartreuse-gold hues
+    # (H in [24, 56], G >= R, moderate saturation), cleanly rejecting orange-brown rod tips
+    # (H ~ 18..20, R >> G) and yellow left-side quest tracker text (R > G, high saturation).
     rb_diff = r - b
     gb_diff = g - b
     gold_px = (
         search
-        & (hh >= 10.0)
+        & (hh >= 24.0)
         & (hh <= 56.0)
-        & (ss >= 22.0)
+        & (ss >= 24.0)
         & (vv >= np.maximum(bg_v + 24.0, 145.0))
         & (rb_diff >= 8.0)
         & (gb_diff >= 12.0)
@@ -627,9 +631,12 @@ def detect_bazaar_canal_fish(
             ys, xs = np.nonzero(sub)
             cx = x + float(np.mean(xs))
             cy = y + float(np.mean(ys))
+            med_s = float(np.median(ss[y + ys, x + xs]))
+            if med_s > 105.0:
+                continue
             peak_gold = float(np.percentile(rb_diff[y + ys, x + xs], 90))
             peak_gb = float(np.percentile(gb_diff[y + ys, x + xs], 90))
-            if peak_gold < 22.0 or peak_gb < 28.0:
+            if peak_gold < 22.0 or peak_gb < 28.0 or peak_gb < peak_gold - 4.0:
                 continue
             pad_r = max(28, int(max(bw, bh) * 0.58) + 12)
             rxs = np.clip(np.round(cx + pad_r * rcos).astype(int), 0, w - 1)
@@ -681,6 +688,24 @@ def detect_bazaar_canal_fish(
         key=lambda c: (0 if c.is_gold else 1, c.dist_to_player - min(c.area_px, 1600) * 0.03)
     )
     return candidates
+
+
+def is_bazaar_canal_water(bgr: np.ndarray, water_mask: np.ndarray | None = None) -> bool:
+    """Return True when the frame shows Galactic Bazaar's artificial royal-blue pool/canal.
+
+    Distinguishes Galactic Bazaar's saturated royal-blue pools (H_med >= 99.5, S_med >= 230,
+    R_med <= 10 — where real fish shift teal and lamppost/wall shadows shift deep indigo)
+    from natural coastal ocean water (H_med <= 98.5 — where real fish shift indigo).
+    """
+    water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
+    wpx = water > 0
+    if float(np.mean(wpx)) < 0.12:
+        return False
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    h_med = float(np.median(hsv[:, :, 0][wpx]))
+    s_med = float(np.median(hsv[:, :, 1][wpx]))
+    r_med = float(np.median(bgr[:, :, 2][wpx]))
+    return h_med >= 99.5 and s_med >= 230.0 and r_med <= 10.0
 
 
 def bazaar_scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:

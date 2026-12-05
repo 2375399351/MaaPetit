@@ -540,6 +540,29 @@ def detect_fish_shadows(
     )
     num, labels, stats, _ = cv2.connectedComponentsWithStats(grouped)
 
+    # Compute unclipped dark silhouettes across the entire ocean (without shore-distance
+    # cropping) so shadows cast from curbs, lampposts, planters, piers, or boulders remain
+    # visibly attached to the water boundary instead of getting severed into fake "fish".
+    v_drop = bg_v - vv
+    unclipped_dark = ocean_px & ((v_drop >= 12.0) | (g_drop >= 12.0))
+    _, dark_labels, _, _ = cv2.connectedComponentsWithStats(unclipped_dark.astype(np.uint8))
+    shore_edge_mask = dist_from_shore <= 3.0
+    shore_touch_cache: dict[int, bool] = {}
+
+    def _is_shore_attached_shadow(bx: int, by: int, bbw: int, bbh: int) -> bool:
+        patch = dark_labels[by : by + bbh, bx : bx + bbw]
+        nonzero = patch[patch > 0]
+        if nonzero.size == 0:
+            return False
+        u_lbls, counts = np.unique(nonzero, return_counts=True)
+        dom = int(u_lbls[int(np.argmax(counts))])
+        cached = shore_touch_cache.get(dom)
+        if cached is not None:
+            return cached
+        attached = int(np.count_nonzero((dark_labels == dom) & shore_edge_mask)) >= 12
+        shore_touch_cache[dom] = attached
+        return attached
+
     px0, py0 = player_xy
     ring_thetas = np.linspace(0.0, 2.0 * np.pi, 24, endpoint=False, dtype=np.float32)
     ring_cos = np.cos(ring_thetas)
@@ -553,6 +576,8 @@ def detect_fish_shadows(
         sub_raw = (fish_px[y : y + bh, x : x + bw] > 0) & sub_lbl
         raw_px = int(np.sum(sub_raw))
         if raw_px < 75 or raw_px > 4500:
+            continue
+        if _is_shore_attached_shadow(int(x), int(y), int(bw), int(bh)):
             continue
         ys, xs = np.nonzero(sub_raw)
         cx = x + float(np.mean(xs))
@@ -588,7 +613,6 @@ def detect_fish_shadows(
     # (dH ~ -2..+2, B - G ~ 6..18), so the navy-indigo hue-shift branch alone misses them.
     # Requiring the 25th percentile of the 24-point surrounding ocean ring to remain clearly
     # brighter than the fish body separates real fish islands from wave troughs & shore edges.
-    v_drop = bg_v - vv
     v_rel_drop = v_drop / np.maximum(bg_v, 1.0)
     search_day = (dist_from_shore >= 12.0) & (dist_from_sand >= 46.0) & (hud == 0)
     search_day[:105, :] = False
@@ -621,6 +645,8 @@ def detect_fish_shadows(
             sub_raw = (day_px[y : y + bh, x : x + bw] > 0) & sub_lbl
             raw_px = int(np.sum(sub_raw))
             if raw_px < 95 or raw_px > 5000:
+                continue
+            if _is_shore_attached_shadow(int(x), int(y), int(bw), int(bh)):
                 continue
             ys, xs = np.nonzero(sub_raw)
             cx = x + float(np.mean(xs))
