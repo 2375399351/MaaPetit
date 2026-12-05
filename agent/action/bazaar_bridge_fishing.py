@@ -196,15 +196,20 @@ class BazaarBridgeFishingAction(CustomAction):
         finally:
             adapter._up(b)
 
-    def _tap_sprint_if_needed(
+    def _set_sprint(
         self,
         adapter: ForegroundInput,
         frame,
         now_t: float,
         last_sprint_tap: float,
+        *,
+        want_sprint: bool,
     ) -> float:
-        """Toggle LShift sprint while walking with the fishing rod so lateral/bridge moves stay brisk."""
-        if (now_t - last_sprint_tap) < 1.6 or _is_sprinting(frame):
+        """Toggle LShift sprint on or off to match `want_sprint` using the bottom-right glow."""
+        if (now_t - last_sprint_tap) < 1.2:
+            return last_sprint_tap
+        currently = _is_sprinting(frame)
+        if currently == want_sprint:
             return last_sprint_tap
         adapter.check()
         adapter._down(_LSHIFT_BINDING)
@@ -396,14 +401,14 @@ class BazaarBridgeFishingAction(CustomAction):
     ) -> bool:
         """Closed-loop horizontal strafe using the visible bridge deck as geometric reference.
 
-        Continuously keeps camera yaw squared to the bridge/canal pose (`pose_yaw_deg`) while
-        strafing so lateral movement never drifts crooked into the stone curb or bridge railing.
-        Aborts safely in ~0.6s if the bridge ever disappears completely from view.
+        Uses two-speed approach (LShift sprint while far, automatic brake to walk speed within
+        180 px of the target band) and strictly consistent band bounds so it never oscillates
+        left-right around the destination.
 
         Targets:
-        - `"left"`: Left corner spot (`bridge_left_x in [835, 1020]`, bridge on right ~28%).
-        - `"right"`: Right corner spot (`bridge_right_x in [240, 435]`, bridge on left ~28%).
-        - `"center"`: Bridge entrance center (`575 <= bridge_cx <= 695`).
+        - `"left"`: Left corner spot (`bridge_left_x in [820, 1040]`, bridge on right ~28%).
+        - `"right"`: Right corner spot (`bridge_right_x in [220, 450]`, bridge on left ~28%).
+        - `"center"`: Bridge entrance center (`bridge_cx in [545, 725]`).
         """
         adapter.release()
         st = analyze_bazaar_bridge(runtime.capture())
@@ -412,32 +417,47 @@ class BazaarBridgeFishingAction(CustomAction):
             if not s.bridge_visible:
                 return False
             if target == "left":
-                return (
-                    s.bridge_left_x is not None
-                    and 835 <= s.bridge_left_x <= 1020
-                    and s.water_left_ratio >= 0.35
-                )
+                return s.bridge_left_x is not None and 820 <= s.bridge_left_x <= 1040
             if target == "right":
-                return (
-                    s.bridge_right_x is not None
-                    and 240 <= s.bridge_right_x <= 435
-                    and s.water_right_ratio >= 0.35
-                )
-            return s.bridge_cx is not None and 575.0 <= s.bridge_cx <= 695.0
+                return s.bridge_right_x is not None and 220 <= s.bridge_right_x <= 450
+            return s.bridge_cx is not None and 545.0 <= s.bridge_cx <= 725.0
+
+        def _dist_to_band(s: BazaarBridgeState) -> float:
+            if not s.bridge_visible:
+                return 400.0
+            if target == "left" and s.bridge_left_x is not None:
+                if s.bridge_left_x < 820:
+                    return float(820 - s.bridge_left_x)
+                if s.bridge_left_x > 1040:
+                    return float(s.bridge_left_x - 1040)
+                return 0.0
+            if target == "right" and s.bridge_right_x is not None:
+                if s.bridge_right_x > 450:
+                    return float(s.bridge_right_x - 450)
+                if s.bridge_right_x < 220:
+                    return float(220 - s.bridge_right_x)
+                return 0.0
+            if s.bridge_cx is not None:
+                if s.bridge_cx > 725.0:
+                    return float(s.bridge_cx - 725.0)
+                if s.bridge_cx < 545.0:
+                    return float(545.0 - s.bridge_cx)
+                return 0.0
+            return 400.0
 
         def _choose_dir(s: BazaarBridgeState) -> str | None:
             if _is_reached(s):
                 return None
             if target == "left":
                 if s.bridge_visible and s.bridge_left_x is not None:
-                    return "left" if s.bridge_left_x < 835 else "right"
+                    return "left" if s.bridge_left_x < 820 else "right"
                 return "right"
             if target == "right":
                 if s.bridge_visible and s.bridge_right_x is not None:
-                    return "right" if s.bridge_right_x > 435 else "left"
+                    return "right" if s.bridge_right_x > 450 else "left"
                 return "left"
             if s.bridge_visible and s.bridge_cx is not None:
-                return "right" if s.bridge_cx > 695.0 else "left"
+                return "right" if s.bridge_cx > 725.0 else "left"
             return "right" if s.water_left_ratio > s.water_right_ratio else "left"
 
         if _is_reached(st):
@@ -450,6 +470,7 @@ class BazaarBridgeFishingAction(CustomAction):
         stall_ticks = 0
         lost_bridge_ticks = 0
         dodges = 0
+        dir_flips = 0
         last_yaw_corr_at = start
         last_sprint_tap = 0.0
 
@@ -482,24 +503,41 @@ class BazaarBridgeFishingAction(CustomAction):
                 if desired is None:
                     return True
 
+                dist = _dist_to_band(st)
                 if desired != active_dir:
                     if active_b is not None:
                         adapter._up(active_b)
+                        active_b = None
+                        dir_flips += 1
+                    # After overshooting once, disable sprint and step cleanly with short walk taps.
+                    if dir_flips >= 1:
+                        last_sprint_tap = self._set_sprint(
+                            adapter, frame, now_s, last_sprint_tap, want_sprint=False
+                        )
+                        self._hold_key_timed(adapter, desired, 0.12)
+                        active_dir = None
+                        runtime.sleep(0.06)
+                        continue
                     active_dir = desired
                     active_b = adapter.bindings.get(active_dir)
                     adapter._down(active_b)
                     stall_ticks = 0
                     prev_frame = frame
-                    runtime.sleep(0.08)
+                    runtime.sleep(0.06)
                     continue
 
-                # Engage LShift sprint while strafing with the fishing rod so lateral transit is fast.
+                # Two-speed control: sprint while far (>220 px), brake to walk speed when near (<=180 px).
                 if (now_s - start) >= 0.14:
-                    last_sprint_tap = self._tap_sprint_if_needed(
-                        adapter, frame, now_s, last_sprint_tap
-                    )
+                    if dist > 220.0 and dir_flips == 0:
+                        last_sprint_tap = self._set_sprint(
+                            adapter, frame, now_s, last_sprint_tap, want_sprint=True
+                        )
+                    elif dist <= 180.0:
+                        last_sprint_tap = self._set_sprint(
+                            adapter, frame, now_s, last_sprint_tap, want_sprint=False
+                        )
 
-                runtime.sleep(0.08)
+                runtime.sleep(0.045 if dist <= 200.0 else 0.08)
                 motion = bazaar_scene_motion(prev_frame, frame)
                 prev_frame = frame
                 if motion < 1.30:
@@ -642,8 +680,8 @@ class BazaarBridgeFishingAction(CustomAction):
                 elapsed = now_c - start
 
                 if elapsed >= 0.14:
-                    last_sprint_tap = self._tap_sprint_if_needed(
-                        adapter, frame, now_c, last_sprint_tap
+                    last_sprint_tap = self._set_sprint(
+                        adapter, frame, now_c, last_sprint_tap, want_sprint=True
                     )
 
                 if st.on_bridge:
