@@ -159,7 +159,11 @@ def segment_open_ocean(bgr: np.ndarray) -> np.ndarray:
     vv = hsv[:, :, 2]
 
     r_ratio = r / np.maximum(b, 1.0)
-    seed = (
+    # Clear/sunlit/night ocean has high blue purity (R/B <= 0.24, S >= 165). Under snow,
+    # overcast mist, or muted star-sea biomes, atmospheric haze lifts open-ocean R/B to
+    # ~0.28..0.38 (S ~ 155..185); fall back to an adaptive ceiling only when the strict
+    # deep-ocean seed is absent so clear-day submerged rocks and wet sand stay excluded.
+    strict_seed = (
         (hh >= 93)
         & (hh <= 122)
         & (ss >= 165)
@@ -167,6 +171,27 @@ def segment_open_ocean(bgr: np.ndarray) -> np.ndarray:
         & (r_ratio <= 0.24)
         & ((b - g) >= 14.0)
     )
+    if int(np.count_nonzero(strict_seed)) >= 3000:
+        seed = strict_seed
+        s_min = 165
+        r_cap = 0.24
+    else:
+        muted_seed = (
+            (hh >= 93)
+            & (hh <= 122)
+            & (ss >= 140)
+            & (vv >= 32)
+            & (r_ratio <= 0.42)
+            & ((b - g) >= 14.0)
+        )
+        seed = muted_seed
+        if int(np.count_nonzero(muted_seed)) >= 3000:
+            s_min = max(135, int(np.percentile(ss[muted_seed], 10)) - 10)
+            r_cap = min(0.44, float(np.median(r_ratio[muted_seed])) + 0.09)
+        else:
+            s_min = 165
+            r_cap = 0.24
+
     seed_vs = vv[seed]
     if seed_vs.size >= 3000:
         v_floor = max(32.0, min(95.0, float(np.median(seed_vs)) * 0.65))
@@ -176,9 +201,9 @@ def segment_open_ocean(bgr: np.ndarray) -> np.ndarray:
     core = (
         (hh >= 92)
         & (hh <= 122)
-        & (ss >= 165)
+        & (ss >= s_min)
         & (vv >= v_floor)
-        & (r_ratio <= 0.24)
+        & (r_ratio <= r_cap)
         & ((b - g) >= 10.0)
     ).astype(np.uint8) * 255
 
@@ -325,7 +350,9 @@ def detect_fish_shadows(
     ss = hsv[:, :, 1].astype(np.float32)
     vv = hsv[:, :, 2].astype(np.float32)
 
-    sand_like = ((ss <= 85.0) & (vv <= 220.0)).astype(np.uint8) * 255
+    # Only treat desaturated pixels outside the segmented ocean as shore sand;
+    # otherwise emissive pale-gold fish outlines in deep water self-mask as sand.
+    sand_like = ((ocean == 0) & (ss <= 85.0) & (vv <= 220.0)).astype(np.uint8) * 255
     sand_like = cv2.morphologyEx(
         sand_like, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     )
@@ -338,15 +365,18 @@ def detect_fish_shadows(
     if max_y < h:
         search[max_y:, :] = False
 
-    # Adaptive local water baseline covering dark night through bright sunlit/moonlit turquoise water.
+    # Adaptive local water baseline covering dark night through bright sunlit/moonlit/overcast water.
     r_ratio = r / np.maximum(b, 1.0)
+    ocean_px = ocean > 0
+    ocean_r_med = float(np.median(r_ratio[ocean_px])) if np.any(ocean_px) else 0.12
+    w_r_cap = max(0.20, min(0.44, ocean_r_med + 0.08))
     w_f = (
-        (ocean > 0)
+        ocean_px
         & (vv >= 28.0)
         & (vv <= 220.0)
-        & (r_ratio <= 0.20)
+        & (r_ratio <= w_r_cap)
         & (hh >= 89.0)
-        & (hh <= 116.0)
+        & (hh <= 118.0)
     ).astype(np.float32)
     den = cv2.GaussianBlur(w_f, (0, 0), sigmaX=30.0, sigmaY=30.0)
     bg_g = np.where(
@@ -433,22 +463,94 @@ def detect_fish_shadows(
             )
         )
 
-    # Secondary branch: gold-rimmed high-quality fish silhouettes inside cool deep ocean.
-    # Open ocean has B > G >> R (r - b << 0), while a golden/amber rim creates a compact
-    # saturated warm-yellow contour (H in [10, 42], R > B + 20, G > B + 10) surrounded by cool water.
+    # Secondary branch A: neutral-hue / daytime dark aquatic silhouettes surrounded 360deg
+    # by brighter open ocean. Under sunlit turquoise water, fish shadows drop strongly in
+    # luminance and green channel while keeping nearly the same hue as surrounding water
+    # (dH ~ -2..+2, B - G ~ 6..18), so the navy-indigo hue-shift branch alone misses them.
+    # Requiring the 25th percentile of the 24-point surrounding ocean ring to remain clearly
+    # brighter than the fish body separates real fish islands from wave troughs & shore edges.
+    v_drop = bg_v - vv
+    v_rel_drop = v_drop / np.maximum(bg_v, 1.0)
+    search_day = (dist_from_shore >= 12.0) & (dist_from_sand >= 46.0) & (hud == 0)
+    search_day[:105, :] = False
+    if max_y < h:
+        search_day[max_y:, :] = False
+    day_px = (
+        search_day
+        & (v_drop >= 16.0)
+        & (v_rel_drop >= 0.15)
+        & (g_drop >= 13.0)
+        & (g_rel_drop >= 0.14)
+        & (hh >= 85.0)
+        & (hh <= 130.0)
+        & ((b - g) >= 2.0)
+        & (r_ratio <= 0.48)
+    ).astype(np.uint8) * 255
+    day_px = cv2.morphologyEx(
+        day_px, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    )
+    if int(np.count_nonzero(day_px)) >= 95:
+        day_grouped = cv2.dilate(
+            day_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
+        )
+        d_num, d_labels, d_stats, _ = cv2.connectedComponentsWithStats(day_grouped)
+        for lbl in range(1, d_num):
+            x, y, bw, bh, _ = d_stats[lbl]
+            if max(bw, bh) > 220:
+                continue
+            sub_lbl = d_labels[y : y + bh, x : x + bw] == lbl
+            sub_raw = (day_px[y : y + bh, x : x + bw] > 0) & sub_lbl
+            raw_px = int(np.sum(sub_raw))
+            if raw_px < 95 or raw_px > 5000:
+                continue
+            ys, xs = np.nonzero(sub_raw)
+            cx = x + float(np.mean(xs))
+            cy = y + float(np.mean(ys))
+            body_v = float(np.median(vv[y + ys, x + xs]))
+            body_g = float(np.median(g[y + ys, x + xs]))
+            pad_r = max(28, int(max(bw, bh) * 0.55) + 14)
+            rxs = np.clip(np.round(cx + pad_r * ring_cos).astype(int), 0, w - 1)
+            rys = np.clip(np.round(cy + pad_r * ring_sin).astype(int), 0, h - 1)
+            if float(np.mean(ocean[rys, rxs] > 0)) < 0.65:
+                continue
+            ring_v_p25 = float(np.percentile(vv[rys, rxs], 25))
+            ring_g_p25 = float(np.percentile(g[rys, rxs], 25))
+            dv25 = ring_v_p25 - body_v
+            dg25 = ring_g_p25 - body_g
+            if dv25 < 22.0 or dg25 < 20.0 or (dv25 / max(ring_v_p25, 1.0)) < 0.19:
+                continue
+            if any(float(np.hypot(existing.cx - cx, existing.cy - cy)) <= 45.0 for existing in candidates):
+                continue
+            dist = float(np.hypot(cx - px0, cy - py0))
+            candidates.append(
+                FishShadow(
+                    cx=cx,
+                    cy=cy,
+                    area_px=raw_px,
+                    peak_contrast=dv25,
+                    box=(int(x), int(y), int(bw), int(bh)),
+                    dist_to_player=dist,
+                )
+            )
+
+    # Secondary branch B: gold-rimmed high-quality fish silhouettes inside cool deep ocean.
+    # Open ocean has B > G >> R (r - b << 0), while an emissive golden/pale-gold rim creates a
+    # bright warm yellow/chartreuse-gold outline (H in [10, 56], S >= 22, V >= max(bg_V + 28, 115),
+    # R > B + 8, G > B + 12) completely surrounded by cool blue ocean water.
     search_gold = (dist_from_shore >= 10.0) & (dist_from_sand >= 50.0) & (hud == 0)
     search_gold[:105, :] = False
     if max_y < h:
         search_gold[max_y:, :] = False
     rb_diff = r - b
+    gb_diff = g - b
     gold_px = (
         search_gold
         & (hh >= 10.0)
-        & (hh <= 42.0)
-        & (ss >= 75.0)
-        & (vv >= np.maximum(bg_v + 12.0, 95.0))
-        & (rb_diff >= 20.0)
-        & ((g - b) >= 10.0)
+        & (hh <= 56.0)
+        & (ss >= 22.0)
+        & (vv >= np.maximum(bg_v + 28.0, 115.0))
+        & (rb_diff >= 8.0)
+        & (gb_diff >= 12.0)
     ).astype(np.uint8) * 255
 
     if int(np.count_nonzero(gold_px)) >= 36:
@@ -469,7 +571,8 @@ def detect_fish_shadows(
             cx = x + float(np.mean(xs))
             cy = y + float(np.mean(ys))
             peak_gold = float(np.percentile(rb_diff[y + ys, x + xs], 90))
-            if peak_gold < 35.0:
+            peak_gb = float(np.percentile(gb_diff[y + ys, x + xs], 90))
+            if peak_gold < 22.0 or peak_gb < 28.0:
                 continue
             pad_r = max(30, int(max(bw, bh) * 0.58) + 14)
             rxs = np.clip(np.round(cx + pad_r * ring_cos).astype(int), 0, w - 1)
