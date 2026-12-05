@@ -59,6 +59,7 @@ from fishing_vision import (
     MAX_EAT_ATTEMPTS,
     NO_STAMINA_KEYWORDS,
     REJECT_CAST_KEYWORDS,
+    ensure_fishing_rod_equipped,
     extract_catch_name,
     format_harvest_summary,
     run_reel_loop,
@@ -541,6 +542,12 @@ class CoastalFishingAction(CustomAction):
         last_err_x = 0.0
 
         try:
+            # Auto-equip fishing rod via Tab tool wheel if holding another tool at startup.
+            if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
+                return False
+            if runtime.stopped:
+                return False
+
             # Lock camera down to full top-down angle and detect initial ocean side.
             self._pitch_to_top_down(runtime, adapter, steps=7, dy_step=200)
             if runtime.stopped:

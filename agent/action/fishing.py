@@ -38,6 +38,7 @@ from fishing_vision import (
     MAX_EAT_ATTEMPTS,
     NO_STAMINA_KEYWORDS,
     REJECT_CAST_KEYWORDS,
+    ensure_fishing_rod_equipped,
     extract_catch_name,
     format_harvest_summary,
     run_reel_loop,
@@ -162,6 +163,12 @@ class FishingAction(CustomAction):
                 # Dismiss any lingering catch/dialogue bubble before casting.
                 if detector.detect(pre_frame) is not None:
                     runtime.press_key("skip", post_delay=0.5)
+                    pre_frame = runtime.capture()
+
+                # On first idle cast, auto-switch to fishing rod if another tool is equipped.
+                if casts == 0 and vision.tool_tab_ready and vision.is_tool_visible(pre_frame):
+                    if not ensure_fishing_rod_equipped(runtime, adapter, vision, frame=pre_frame):
+                        return False
                     pre_frame = runtime.capture()
 
                 # Pre-cast zero-hunger check via FoodVision: auto-eat if configured, else stop safely.
