@@ -36,7 +36,7 @@
       "permission_required": true,
       "win32": {
         "class_regex": "^(UnityWndClass|UnrealWindow)$",
-        "window_regex": "^\\s*(Petit Planet|星布谷地)\\s*$",
+        "window_regex": "^\\s*(Petit\\s*Planet|星布谷地)\\s*$",
         "screencap": "FramePool",
         "screencap_fallbacks": [
           "DXGI_DesktopDup_Window",

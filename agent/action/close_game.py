@@ -21,7 +21,7 @@ PROCESS_SYNCHRONIZE = 0x00100000
 WAIT_OBJECT_0 = 0x00000000
 
 ALLOWED_CLASSES = {"UnityWndClass", "UnrealWindow"}
-TITLE_PATTERN = re.compile(r"\s*(Petit Planet|星布谷地)\s*")
+TITLE_PATTERN = re.compile(r"\s*(Petit\s*Planet|星布谷地)\s*")
 
 
 def _is_process_alive(kernel32, pid: int) -> bool:
