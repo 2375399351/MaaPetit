@@ -119,7 +119,10 @@ REDEEM_MODAL_CLOSE_PT = (859, 212)
 HUD_PHONE_BTN_PT = (52, 40)
 PHONE_APP_KEYWORDS = ("奇物商城", "星海唤舟", "络米足迹", "万象收藏", "星订单", "小栖地")
 MAIN_HUD_KEYWORDS = ("星湾", "络米足迹", "背包", "街市导览")
-REWARD_POPUP_KEYWORDS = ("点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续", "获得物品", "恭喜获得")
+REWARD_POPUP_PROMPT_KEYWORDS = ("点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续")
+REWARD_POPUP_TITLE_KEYWORDS = ("获得物品", "恭喜获得")
+REWARD_POPUP_PROMPT_ROI = (420, 560, 440, 150)
+REWARD_POPUP_TITLE_ROI = (480, 110, 320, 95)
 SAFE_CLAIM_KEYWORDS = ("一键领取", "全部领取", "领取全部", "领取奖励", "领奖", "签到", "领取")
 FORBIDDEN_BUTTON_KEYWORDS = ("购买", "充值", "前往", "去完成", "解锁", "兑换", "抽取", "祈愿")
 
@@ -169,6 +172,15 @@ def _is_phone_open(runtime: Runtime, frame: np.ndarray) -> bool:
     return runtime.find_text(PHONE_APP_KEYWORDS, roi=PHONE_APPS_ROI, frame=frame, exact=True) is not None
 
 
+def _has_reward_popup(runtime: Runtime, frame: np.ndarray, *, include_title: bool = True) -> bool:
+    """Detect modal reward overlays strictly in their centered prompt/title zones (avoiding card descriptions)."""
+    if runtime.find_text(REWARD_POPUP_PROMPT_KEYWORDS, roi=REWARD_POPUP_PROMPT_ROI, frame=frame) is not None:
+        return True
+    if include_title and runtime.find_text(REWARD_POPUP_TITLE_KEYWORDS, roi=REWARD_POPUP_TITLE_ROI, frame=frame) is not None:
+        return True
+    return False
+
+
 def _dismiss_reward_popup(runtime: Runtime, screen_anchor: tuple[str, ...], anchor_roi: tuple[int, int, int, int]) -> bool:
     """Safely dismiss reward overlays until the underlying UI screen anchor is visible again."""
     dismissed = False
@@ -176,13 +188,13 @@ def _dismiss_reward_popup(runtime: Runtime, screen_anchor: tuple[str, ...], anch
         if runtime.stopped:
             return dismissed
         frame = runtime.capture()
-        if runtime.find_text(REWARD_POPUP_KEYWORDS, frame=frame) is not None:
+        if _has_reward_popup(runtime, frame, include_title=False):
             runtime.click(640, 675, post_delay=0.55)
             dismissed = True
             continue
         if runtime.find_text(screen_anchor, roi=anchor_roi, frame=frame) is not None:
             return dismissed
-        # Underlying header vanished -> likely a reward popup without standard text; tap neutral bottom edge.
+        # Underlying header vanished -> likely a reward popup without standard bottom prompt; tap neutral bottom edge.
         runtime.click(640, 675, post_delay=0.55)
         dismissed = True
     return dismissed
@@ -1271,7 +1283,7 @@ def _dismiss_encyclopedia_reward(runtime: Runtime) -> bool:
         if runtime.stopped:
             return dismissed
         frame = runtime.capture()
-        if runtime.find_text(REWARD_POPUP_KEYWORDS, frame=frame) is not None:
+        if _has_reward_popup(runtime, frame):
             runtime.click(640, 675, post_delay=0.65)
             dismissed = True
             continue
@@ -1329,7 +1341,7 @@ class ClaimEncyclopediaAction(CustomAction):
             frame = runtime.capture()
             if runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame) is not None:
                 break
-            if runtime.find_text(REWARD_POPUP_KEYWORDS, frame=frame) is not None:
+            if _has_reward_popup(runtime, frame):
                 _dismiss_encyclopedia_reward(runtime)
                 continue
 
