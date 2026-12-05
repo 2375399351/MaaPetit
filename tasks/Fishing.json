@@ -186,9 +186,20 @@
     "CoastalFishing_MaxCatches": {
       "type": "select",
       "label": "计划钓获条数",
-      "description": "到达目标条数、背包已满或食物耗尽时自动安全停止；选择「无限巡逻」则会沿海岸往返持续钓鱼。",
-      "default_case": "50",
+      "description": "默认无限巡逻，沿海岸往返持续钓鱼直到背包已满或食物耗尽安全停止；也可改为固定目标条数。",
+      "default_case": "unlimited",
       "cases": [
+        {
+          "name": "unlimited",
+          "label": "无限巡逻（推荐，直到背包满或无食物）",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "max_catches": 0
+              }
+            }
+          }
+        },
         {
           "name": "20",
           "label": "20 条",
@@ -202,7 +213,7 @@
         },
         {
           "name": "50",
-          "label": "50 条（推荐）",
+          "label": "50 条",
           "pipeline_override": {
             "MaaPetit_CoastalFishing": {
               "custom_action_param": {
@@ -218,17 +229,6 @@
             "MaaPetit_CoastalFishing": {
               "custom_action_param": {
                 "max_catches": 100
-              }
-            }
-          }
-        },
-        {
-          "name": "unlimited",
-          "label": "无限巡逻（直到背包满或无食物）",
-          "pipeline_override": {
-            "MaaPetit_CoastalFishing": {
-              "custom_action_param": {
-                "max_catches": 0
               }
             }
           }

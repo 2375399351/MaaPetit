@@ -497,7 +497,7 @@ class CoastalFishingAction(CustomAction):
         adapter = runtime._foreground_input()
 
         params = parse_custom_param(argv.custom_action_param)
-        max_catches = max(0, min(500, int(params.get("max_catches", 50))))
+        max_catches = max(0, min(500, int(params.get("max_catches", 0))))
         bite_timeout = max(8.0, min(40.0, float(params.get("bite_timeout", 18.0))))
         reel_timeout = max(15.0, min(60.0, float(params.get("reel_timeout", 45.0))))
         auto_eat = bool(params.get("auto_eat", True))
