@@ -87,6 +87,8 @@ class BazaarBridgeState:
     side_water_right: float
     curb_water_y: float | None
     on_bridge: bool
+    top_edge_bridge_px: int = 0
+    top_edge_bridge_cx: float | None = None
 
 
 def build_bazaar_hud_mask(h: int, w: int) -> np.ndarray:
@@ -207,6 +209,26 @@ def analyze_bazaar_bridge(
             center_w_ys.append(90 + int(ys[-1]))
     curb_water_y = float(np.median(center_w_ys)) if len(center_w_ys) >= 4 else None
 
+    # Check the HUD-free top-center strip (x in [180, 840], y in [0, 115]) for purple bridge
+    # railing pixels: detects the bridge even when a building behind the player pushes the
+    # third-person camera inward during a 180-degree turnaround.
+    top_bgr = bgr[:115, 180:840]
+    top_hsv = cv2.cvtColor(top_bgr, cv2.COLOR_BGR2HSV)
+    top_mask = (
+        (top_hsv[:, :, 0] >= 112)
+        & (top_hsv[:, :, 0] <= 123)
+        & (top_hsv[:, :, 1] >= 68)
+        & (top_hsv[:, :, 1] <= 208)
+        & (top_hsv[:, :, 2] >= 142)
+        & (top_bgr[:, :, 2] >= 48)
+    )
+    top_edge_bridge_px = int(np.count_nonzero(top_mask))
+    if top_edge_bridge_px >= 1200:
+        _, txs = np.nonzero(top_mask)
+        top_edge_bridge_cx: float | None = 180.0 + float(np.mean(txs))
+    else:
+        top_edge_bridge_cx = None
+
     # Find the primary bridge component touching the upper/mid viewport (y < 460).
     num, labels, stats, _ = cv2.connectedComponentsWithStats(bridge)
     upper_lbl = -1
@@ -255,6 +277,8 @@ def analyze_bazaar_bridge(
             side_water_right=side_water_right,
             curb_water_y=curb_water_y,
             on_bridge=False,
+            top_edge_bridge_px=top_edge_bridge_px,
+            top_edge_bridge_cx=top_edge_bridge_cx,
         )
 
     main = (labels == upper_lbl).astype(np.uint8) * 255
@@ -339,6 +363,8 @@ def analyze_bazaar_bridge(
         side_water_right=side_water_right,
         curb_water_y=curb_water_y,
         on_bridge=on_bridge,
+        top_edge_bridge_px=top_edge_bridge_px,
+        top_edge_bridge_cx=top_edge_bridge_cx,
     )
 
 

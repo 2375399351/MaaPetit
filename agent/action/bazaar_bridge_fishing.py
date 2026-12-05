@@ -294,7 +294,7 @@ class BazaarBridgeFishingAction(CustomAction):
         runtime: Runtime,
         adapter: ForegroundInput,
         *,
-        max_steps: int = 10,
+        max_steps: int = 8,
     ) -> BazaarBridgeState:
         """Square up camera yaw perpendicularly to the bridge axis using bottom stair slope."""
         adapter.release()
@@ -304,15 +304,15 @@ class BazaarBridgeFishingAction(CustomAction):
                 break
             err_cx = st.bridge_cx - 635.0
             hdg = st.bridge_heading_deg
-            if abs(hdg) <= 4.0 and abs(err_cx) <= 45.0:
+            if abs(hdg) <= 4.5 and abs(err_cx) <= 50.0:
                 break
-            # Calibrated camera yaw gain: ~16-20 counts per degree in Petit Planet top-down view.
-            yaw_dx = int(max(-320, min(320, round(hdg * 18.0 + err_cx * 0.35))))
-            if abs(yaw_dx) < 20:
+            # Calm gain (~8 counts/deg, ~9.5 counts/deg actual camera scale) prevents overshoot.
+            yaw_dx = int(max(-180, min(180, round(hdg * 8.0 + err_cx * 0.25))))
+            if abs(yaw_dx) < 18:
                 break
             adapter.check()
             relative_camera(runtime.controller, yaw_dx, 0)
-            runtime.sleep(0.085)
+            runtime.sleep(0.12)
             st = analyze_bazaar_bridge(runtime.capture())
         self._pitch_to_top_down(runtime, adapter, steps=2, dy_step=160)
         return analyze_bazaar_bridge(runtime.capture())
@@ -544,14 +544,14 @@ class BazaarBridgeFishingAction(CustomAction):
         if runtime.stopped:
             return False
 
-        # Walk straight across the arched bridge deck while actively squaring heading & centering.
+        # Walk straight across the arched bridge deck with gentle damped lateral centering.
         fwd_b = adapter.bindings.get("forward")
         start = task_time.monotonic()
-        max_cross_s = 4.6
+        max_cross_s = 3.8
         saw_on_bridge = False
-        exited_streak = 0
         stall_ticks = 0
         dodge_side = "left"
+        last_corr_at = start
         prev_frame = runtime.capture()
 
         adapter._down(fwd_b)
@@ -561,37 +561,36 @@ class BazaarBridgeFishingAction(CustomAction):
                 runtime.sleep(0.08)
                 frame = runtime.capture()
                 st = analyze_bazaar_bridge(frame)
-                elapsed = task_time.monotonic() - start
+                now_c = task_time.monotonic()
+                elapsed = now_c - start
 
                 if st.on_bridge:
                     saw_on_bridge = True
 
-                # Detect bridge exit immediately once the bridge deck leaves the upper viewport
-                # and upper canal water vanishes (even if slightly off-center so one far margin
-                # still sees a sliver of canal water).
-                exited_now = st.bridge_bottom_only or (
-                    not st.bridge_visible
-                    and st.water_left_ratio < 0.04
-                    and st.water_right_ratio < 0.04
-                    and min(st.side_water_left, st.side_water_right) < 0.05
+                # Stop IMMEDIATELY the moment the bridge deck drops behind the player's shoulders
+                # (top_y >= 310 or bridge_visible=False) and upper canal water vanishes so we halt
+                # right at the foot of the exit stairs without marching toward the cafe building.
+                bridge_behind = (
+                    st.bridge_bottom_only
+                    or (not st.bridge_visible)
+                    or (st.bridge_top_y is not None and st.bridge_top_y >= 310)
                 )
-                if (saw_on_bridge or elapsed >= 1.8) and exited_now:
-                    exited_streak += 1
-                    if exited_streak >= 2:
-                        # One brief step clear of the exit stairs without overshooting into plaza.
-                        runtime.sleep(0.18)
-                        break
-                else:
-                    exited_streak = 0
+                no_upper_water = st.water_left_ratio < 0.04 and st.water_right_ratio < 0.04
+                if (saw_on_bridge or elapsed >= 1.6) and bridge_behind and no_upper_water:
+                    break
 
-                # Active closed-loop heading + lateral centering while crossing the bridge deck.
-                if st.bridge_visible and st.bridge_cx is not None:
+                # Gentle rate-limited lateral centering while on the bridge (never over-steers).
+                if (
+                    st.bridge_visible
+                    and st.bridge_cx is not None
+                    and (now_c - last_corr_at) >= 0.28
+                ):
                     err_x = st.bridge_cx - 640.0
-                    hdg = st.bridge_heading_deg
-                    if abs(hdg) > 2.5 or abs(err_x) > 35.0:
-                        yaw_corr = int(max(-260, min(260, round(hdg * 15.0 + err_x * 0.50))))
-                        if abs(yaw_corr) >= 18:
+                    if abs(err_x) > 55.0:
+                        yaw_corr = int(max(-85, min(85, round(err_x * 0.22))))
+                        if abs(yaw_corr) >= 16:
                             relative_camera(runtime.controller, yaw_corr, 0)
+                            last_corr_at = now_c
 
                 # Stall guard for NPCs / players standing on the bridge steps (e.g. plaza rabbit NPC).
                 if elapsed >= 0.45:
@@ -637,6 +636,24 @@ class BazaarBridgeFishingAction(CustomAction):
             ):
                 locked = True
                 break
+            # Recovery if a building behind the player (e.g. Wild Coffee) pushed the third-person
+            # camera close in so only the purple bridge rail peeks at the very top edge:
+            # step forward toward the bridge to clear the building wall and restore camera zoom.
+            if st.top_edge_bridge_px >= 2500 and st.top_edge_bridge_cx is not None:
+                err_top = st.top_edge_bridge_cx - 640.0
+                if abs(err_top) > 55.0:
+                    relative_camera(
+                        runtime.controller,
+                        int(max(-160, min(160, round(err_top * 0.25)))),
+                        0,
+                    )
+                    runtime.sleep(0.08)
+                self._hold_key_timed(adapter, "forward", 0.55)
+                self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=180)
+                st_after = analyze_bazaar_bridge(runtime.capture())
+                if st_after.bridge_visible and st_after.bridge_area >= 18000:
+                    locked = True
+                    break
             relative_camera(runtime.controller, 140, 0)
             runtime.sleep(0.065)
 
