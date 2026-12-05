@@ -89,6 +89,7 @@ class BazaarBridgeState:
     on_bridge: bool
     top_edge_bridge_px: int = 0
     top_edge_bridge_cx: float | None = None
+    pose_yaw_deg: float = 0.0  # full-course yaw error (>0: turn camera right; <0: turn left)
 
 
 def build_bazaar_hud_mask(h: int, w: int) -> np.ndarray:
@@ -310,10 +311,14 @@ def analyze_bazaar_bridge(
     )
 
     # Compute uninvertable signed heading error in degrees (>0: turn camera RIGHT; <0: turn LEFT).
+    # 1. On the bridge deck: independent left/right rail slopes.
+    # 2. Unclipped bridge entrance (x0 > 25 and x1 < w - 25): horizontal bottom stair contour.
+    # 3. Corner spots (bridge clipped on left or right edge): straight far canal wall + near curb.
     heading_deg = 0.0
+    pose_yaw_deg = 0.0
+    unclipped_bridge = int(x0) > 25 and x1 < w - 25
+
     if on_bridge:
-        # On the arched deck, fit left and right side railings independently across middle rows
-        # so even steep yaw angles stay monotonic without clipping bias.
         ly, lx, ry, rx = [], [], [], []
         for yy in range(160, min(y1 - 20, 580), 12):
             xs = np.nonzero(main[yy, :])[0]
@@ -331,9 +336,8 @@ def analyze_bazaar_bridge(
             slopes.append(float(np.polyfit(ry, rx, 1)[0]))
         if slopes:
             heading_deg = float(np.degrees(np.arctan(-float(np.mean(slopes)))))
+            pose_yaw_deg = heading_deg
     elif int(bw) >= 220:
-        # At bridge entrance, fit the horizontal bottom stair/railing contour y = m * x + c.
-        # When yawed right (bridge rotates CCW), left drops & right lifts -> m < 0 -> turn left.
         col_xs: list[float] = []
         col_ys: list[float] = []
         x_start = max(20, int(x0 + 0.15 * bw))
@@ -346,6 +350,40 @@ def analyze_bazaar_bridge(
         if len(col_xs) >= 6:
             m_slope = float(np.polyfit(col_xs, col_ys, 1)[0])
             heading_deg = float(np.degrees(np.arctan(m_slope)))
+
+        if unclipped_bridge:
+            pose_yaw_deg = heading_deg
+        else:
+            # At corner spots where the bridge is clipped against the left/right border,
+            # measure the straight far underwater canal wall + near curb line so yaw stays
+            # square along the bank throughout lateral strafing and corner fishing.
+            hsv_full = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            hh_f, vv_f = hsv_full[:, :, 0], hsv_full[:, :, 2]
+            wxs, wys = [], []
+            for xx in range(120, w - 120, 20):
+                col = (water[75:240, xx] > 0) & (hh_f[75:240, xx] >= 104) & (vv_f[75:240, xx] >= 162)
+                ys = np.nonzero(col)[0]
+                if ys.size >= 10:
+                    wxs.append(float(xx))
+                    wys.append(float(75 + int(ys[-1])))
+            yaw_samples: list[float] = []
+            if len(wxs) >= 6:
+                yaw_samples.append(float(np.degrees(np.arctan(np.polyfit(wxs, wys, 1)[0]))))
+
+            cxs, cys = [], []
+            cx_lo, cx_hi = (240, 740) if int(x0) > w // 3 else (540, 1040)
+            for xx in range(cx_lo, cx_hi, 20):
+                wys_c = np.nonzero(water[120:480, xx])[0]
+                if wys_c.size >= 25:
+                    cxs.append(float(xx))
+                    cys.append(float(120 + int(wys_c[-1])))
+            if len(cxs) >= 6:
+                yaw_samples.append(float(np.degrees(np.arctan(np.polyfit(cxs, cys, 1)[0]))))
+
+            if yaw_samples:
+                pose_yaw_deg = float(np.mean(yaw_samples))
+            else:
+                pose_yaw_deg = heading_deg
 
     return BazaarBridgeState(
         bridge_visible=True,
@@ -365,6 +403,7 @@ def analyze_bazaar_bridge(
         on_bridge=on_bridge,
         top_edge_bridge_px=top_edge_bridge_px,
         top_edge_bridge_cx=top_edge_bridge_cx,
+        pose_yaw_deg=pose_yaw_deg,
     )
 
 

@@ -294,25 +294,31 @@ class BazaarBridgeFishingAction(CustomAction):
         runtime: Runtime,
         adapter: ForegroundInput,
         *,
+        center_bridge: bool = True,
         max_steps: int = 8,
     ) -> BazaarBridgeState:
-        """Square up camera yaw perpendicularly to the bridge axis using bottom stair slope."""
+        """Square up camera yaw using bridge stairs / canal pose across any position on the H-loop.
+
+        When `center_bridge=True` (bridge entrance), squares both heading angle and bridge center.
+        When `center_bridge=False` (left/right corner spots), squares only camera yaw (`pose_yaw_deg`)
+        so lateral strafing and casting stay cleanly perpendicular to the canal & bridge.
+        """
         adapter.release()
         st = analyze_bazaar_bridge(runtime.capture())
         for _ in range(max_steps):
-            if runtime.stopped or not st.bridge_visible or st.bridge_cx is None:
+            if runtime.stopped or not st.bridge_visible:
                 break
-            err_cx = st.bridge_cx - 635.0
-            hdg = st.bridge_heading_deg
-            if abs(hdg) <= 4.5 and abs(err_cx) <= 50.0:
+            yaw_err = st.pose_yaw_deg
+            err_cx = (st.bridge_cx - 635.0) if (center_bridge and st.bridge_cx is not None) else 0.0
+            if abs(yaw_err) <= 4.5 and (not center_bridge or abs(err_cx) <= 50.0):
                 break
-            # Calm gain (~8 counts/deg, ~9.5 counts/deg actual camera scale) prevents overshoot.
-            yaw_dx = int(max(-180, min(180, round(hdg * 8.0 + err_cx * 0.25))))
+            # Calm gain (~7.5 counts/deg, ~9.5 counts/deg actual camera scale) prevents overshoot.
+            yaw_dx = int(max(-180, min(180, round(yaw_err * 7.5 + err_cx * 0.25))))
             if abs(yaw_dx) < 18:
                 break
             adapter.check()
             relative_camera(runtime.controller, yaw_dx, 0)
-            runtime.sleep(0.12)
+            runtime.sleep(0.11)
             st = analyze_bazaar_bridge(runtime.capture())
         self._pitch_to_top_down(runtime, adapter, steps=2, dy_step=160)
         return analyze_bazaar_bridge(runtime.capture())
@@ -363,13 +369,17 @@ class BazaarBridgeFishingAction(CustomAction):
         adapter: ForegroundInput,
         target: str,
         *,
-        max_seconds: float = 3.2,
+        max_seconds: float = 6.2,
     ) -> bool:
         """Closed-loop horizontal strafe using the visible bridge deck as geometric reference.
 
+        Continuously keeps camera yaw squared to the bridge/canal pose (`pose_yaw_deg`) while
+        strafing so lateral movement never drifts crooked into the stone curb or bridge railing.
+        Aborts safely in ~0.6s if the bridge ever disappears completely from view.
+
         Targets:
-        - `"left"`: Left corner spot (`bridge_left_x >= 875`, keeping bridge on right ~28%).
-        - `"right"`: Right corner spot (`bridge_right_x <= 385`, keeping bridge on left ~28%).
+        - `"left"`: Left corner spot (`bridge_left_x in [835, 1020]`, bridge on right ~28%).
+        - `"right"`: Right corner spot (`bridge_right_x in [240, 435]`, bridge on left ~28%).
         - `"center"`: Bridge entrance center (`575 <= bridge_cx <= 695`).
         """
         adapter.release()
@@ -381,13 +391,13 @@ class BazaarBridgeFishingAction(CustomAction):
             if target == "left":
                 return (
                     s.bridge_left_x is not None
-                    and 855 <= s.bridge_left_x <= 1020
+                    and 835 <= s.bridge_left_x <= 1020
                     and s.water_left_ratio >= 0.35
                 )
             if target == "right":
                 return (
                     s.bridge_right_x is not None
-                    and 240 <= s.bridge_right_x <= 405
+                    and 240 <= s.bridge_right_x <= 435
                     and s.water_right_ratio >= 0.35
                 )
             return s.bridge_cx is not None and 575.0 <= s.bridge_cx <= 695.0
@@ -397,17 +407,14 @@ class BazaarBridgeFishingAction(CustomAction):
                 return None
             if target == "left":
                 if s.bridge_visible and s.bridge_left_x is not None:
-                    return "left" if s.bridge_left_x < 855 else "right"
-                # Overshot past left (bridge exited right edge) -> come back right.
+                    return "left" if s.bridge_left_x < 835 else "right"
                 return "right"
             if target == "right":
                 if s.bridge_visible and s.bridge_right_x is not None:
-                    return "right" if s.bridge_right_x > 405 else "left"
-                # Overshot past right (bridge exited left edge) -> come back left.
+                    return "right" if s.bridge_right_x > 435 else "left"
                 return "left"
             if s.bridge_visible and s.bridge_cx is not None:
                 return "right" if s.bridge_cx > 695.0 else "left"
-            # Lost bridge while centering: infer from which side holds water.
             return "right" if s.water_left_ratio > s.water_right_ratio else "left"
 
         if _is_reached(st):
@@ -420,18 +427,32 @@ class BazaarBridgeFishingAction(CustomAction):
         stall_ticks = 0
         lost_bridge_ticks = 0
         dodges = 0
+        last_yaw_corr_at = start
 
         try:
             while (task_time.monotonic() - start) < max_seconds and not runtime.stopped:
                 adapter.check()
                 frame = runtime.capture()
                 st = analyze_bazaar_bridge(frame)
+                now_s = task_time.monotonic()
                 if not st.bridge_visible:
                     lost_bridge_ticks += 1
                     if lost_bridge_ticks >= 7:
                         break
                 else:
                     lost_bridge_ticks = 0
+
+                # Continuous gentle yaw calibration during strafing so camera stays parallel
+                # to the bridge/curb and lateral movement never runs crooked into obstacles.
+                if (
+                    st.bridge_visible
+                    and abs(st.pose_yaw_deg) > 6.5
+                    and (now_s - last_yaw_corr_at) >= 0.30
+                ):
+                    yaw_nudge = int(max(-110, min(110, round(st.pose_yaw_deg * 6.5))))
+                    if abs(yaw_nudge) >= 18:
+                        relative_camera(runtime.controller, yaw_nudge, 0)
+                        last_yaw_corr_at = now_s
 
                 desired = _choose_dir(st)
                 if desired is None:
@@ -463,7 +484,7 @@ class BazaarBridgeFishingAction(CustomAction):
                         if dodges > 2:
                             break
                         # Back away slightly to clear bridge railing, corner planter, or NPC.
-                        self._hold_key_timed(adapter, "backward", 0.34)
+                        self._hold_key_timed(adapter, "backward", 0.36)
                 else:
                     stall_ticks = 0
         finally:
@@ -489,12 +510,16 @@ class BazaarBridgeFishingAction(CustomAction):
         self._approach_curb(runtime, adapter)
         if runtime.stopped:
             return False
+        # Square camera yaw cleanly to the canal/bridge pose at the corner spot.
+        self._align_yaw_to_bridge(runtime, adapter, center_bridge=False, max_steps=5)
+        if runtime.stopped:
+            return False
         # Minor post-approach correction if walking to the curved curb nudged us slightly sideways.
         st = analyze_bazaar_bridge(runtime.capture())
         if side == "left" and st.bridge_visible and st.bridge_left_x is not None and st.bridge_left_x < 810:
             self._hold_key_timed(adapter, "left", 0.22)
             self._hold_key_timed(adapter, "forward", 0.16)
-        elif side == "right" and st.bridge_visible and st.bridge_right_x is not None and st.bridge_right_x > 440:
+        elif side == "right" and st.bridge_visible and st.bridge_right_x is not None and st.bridge_right_x > 450:
             self._hold_key_timed(adapter, "right", 0.22)
             self._hold_key_timed(adapter, "forward", 0.16)
         self._pitch_to_top_down(runtime, adapter, steps=2, dy_step=160)
@@ -1141,6 +1166,10 @@ class BazaarBridgeFishingAction(CustomAction):
 
             pose_cn = {"center": "桥口正中", "left": "左桥角点位", "right": "右桥角点位"}.get(start_pose, "桥口")
             runtime.log(f"已锁定最低俯视视角与拱桥参照（初始位置：{pose_cn}），开始 H 形四点位循环钓鱼。", detail=True)
+            # Align initial camera yaw cleanly to the bridge/canal before moving.
+            self._align_yaw_to_bridge(
+                runtime, adapter, center_bridge=(start_pose == "center"), max_steps=6
+            )
 
             first_bank = True
             while not runtime.stopped:
@@ -1243,8 +1272,9 @@ class BazaarBridgeFishingAction(CustomAction):
 
         eat_summary = f"，自动进食 {eats} 次" if eats > 0 else ""
         cross_summary = f"，过桥切换 {crossings} 次" if crossings > 0 else ""
-        harvest_summary = format_harvest_summary(harvest_counts) if record_harvest else ""
+        harvest_summary = format_harvest_summary(harvest_counts, catches) if record_harvest else ""
+        harvest_note = f"；渔获统计：{harvest_summary}" if harvest_summary else ""
         runtime.log(
-            f"星空街市绕桥钓鱼结束：共抛竿 {casts} 次，成功钓获 {catches} 条{cross_summary}{eat_summary}。{harvest_summary}"
+            f"星空街市绕桥钓鱼结束：共抛竿 {casts} 次，成功钓获 {catches} 条{cross_summary}{eat_summary}{harvest_note}。"
         )
         return True
