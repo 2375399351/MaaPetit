@@ -65,6 +65,9 @@ BAZAAR_TAB_DAILY = (145, 215)
 
 FOOTPRINTS_HEADER_ROI = (30, 15, 260, 75)
 FOOTPRINTS_HEADER_KEYWORDS = ("足迹手册", "络米足迹", "常驻")
+FOOTPRINTS_TOP_TABS_ROI = (25, 10, 425, 68)
+FOOTPRINTS_DAILY_HINT_ROI = (20, 175, 920, 115)
+FOOTPRINTS_DAILY_REWARD_ROI = (860, 400, 400, 240)
 FOOTPRINTS_HUD_ENTRY_ROI = (900, 0, 380, 100)
 FOOTPRINTS_SIDEBAR_ROI = (40, 68, 105, 632)
 FOOTPRINTS_CARDS_ROI = (140, 100, 1030, 610)
@@ -563,7 +566,49 @@ def _frame_changed(prev: np.ndarray | None, curr: np.ndarray, roi: tuple[int, in
 
 @agent_action("maapetit.claim_footprints")
 class ClaimFootprintsAction(CustomAction):
-    """Open 足迹手册 (hotkey L) and claim all completed milestone rewards."""
+    """Open 足迹手册 (hotkey L) and claim permanent milestones + daily planet-orbit rewards."""
+
+    @staticmethod
+    def _claim_daily_orbit_rewards(runtime: Runtime, badge_tpl: np.ndarray | None) -> int:
+        """Switch to the 「每日」 tab (when unlocked) and claim all ready orbit reward bubbles."""
+        frame = runtime.capture()
+        daily_tab = runtime.find_text("每日", roi=FOOTPRINTS_TOP_TABS_ROI, frame=frame, exact=True)
+        if daily_tab is None:
+            return 0
+
+        on_daily = (
+            runtime.find_text(("每日足迹行为", "今日已走过星球"), roi=FOOTPRINTS_DAILY_HINT_ROI, frame=frame)
+            is not None
+        )
+        if not on_daily:
+            runtime.click_box(daily_tab.box, post_delay=0.75)
+
+        claimed_daily = 0
+        stall_count = 0
+        for _ in range(15):
+            if runtime.stopped:
+                break
+            frame = runtime.capture()
+            badges = _find_gift_badges(frame, badge_tpl, FOOTPRINTS_DAILY_REWARD_ROI)
+            if not badges:
+                break
+            bx, by = badges[0]
+            # Reward bubble sits centered to the lower-left of its top-right gift badge
+            # (calibrated on 1280x720: badge=(1145, 484), bubble center~(1101, 520)).
+            click_x = max(860, bx - 44)
+            click_y = min(680, by + 36)
+            runtime.click(click_x, click_y, post_delay=0.8)
+            dismissed = _dismiss_reward_popup(runtime, FOOTPRINTS_HEADER_KEYWORDS, FOOTPRINTS_HEADER_ROI)
+            after_frame = runtime.capture()
+            after_badges = _find_gift_badges(after_frame, badge_tpl, FOOTPRINTS_DAILY_REWARD_ROI)
+            if dismissed or not after_badges or _frame_changed(frame, after_frame, FOOTPRINTS_DAILY_REWARD_ROI):
+                claimed_daily += 1
+                stall_count = 0
+            else:
+                stall_count += 1
+                if stall_count >= 2:
+                    break
+        return claimed_daily
 
     def run(self, context, argv):
         runtime = Runtime(context, allow_background=True)
@@ -594,6 +639,16 @@ class ClaimFootprintsAction(CustomAction):
                 runtime.log("未能打开「足迹手册」，已安全返回。")
                 _finish_phone_subpage(runtime)
                 return False
+
+        # If we landed on the 「每日」 tab already, switch back to 「常驻」 first so permanent milestones are checked.
+        frame = runtime.capture()
+        if (
+            runtime.find_text(("每日足迹行为", "今日已走过星球"), roi=FOOTPRINTS_DAILY_HINT_ROI, frame=frame)
+            is not None
+        ):
+            perm_tab = runtime.find_text("常驻", roi=FOOTPRINTS_TOP_TABS_ROI, frame=frame, exact=True)
+            if perm_tab is not None:
+                runtime.click_box(perm_tab.box, post_delay=0.7)
 
         claimed = 0
         consecutive_jumps = 0
@@ -680,8 +735,17 @@ class ClaimFootprintsAction(CustomAction):
             target_y = min(690, by + 20)
             runtime.click(target_x, target_y, post_delay=0.75)
 
+        claimed_daily = 0
+        if not runtime.stopped:
+            claimed_daily = self._claim_daily_orbit_rewards(runtime, badge_tpl)
+
         _finish_phone_subpage(runtime)
-        runtime.log(f"【领取足迹手册】完成：共领取 {claimed} 项足迹奖励。")
+        if claimed_daily > 0:
+            runtime.log(
+                f"【领取足迹手册】完成：共领取 {claimed + claimed_daily} 项奖励（常驻 {claimed} 项，每日绕圈 {claimed_daily} 次）。"
+            )
+        else:
+            runtime.log(f"【领取足迹手册】完成：共领取 {claimed} 项足迹奖励。")
         return True
 
 
