@@ -679,9 +679,12 @@ class BazaarBridgeFishingAction(CustomAction):
                 now_c = task_time.monotonic()
                 elapsed = now_c - start
 
+                # Sprint on the first half of the bridge, then brake to walk speed before the
+                # exit stairs so sprint inertia never slides us too far out toward the cafe.
                 if elapsed >= 0.14:
+                    want_sp = not (saw_on_bridge and elapsed >= 1.15)
                     last_sprint_tap = self._set_sprint(
-                        adapter, frame, now_c, last_sprint_tap, want_sprint=True
+                        adapter, frame, now_c, last_sprint_tap, want_sprint=want_sp
                     )
 
                 if st.on_bridge:
@@ -732,17 +735,17 @@ class BazaarBridgeFishingAction(CustomAction):
         if runtime.stopped:
             return False
 
-        # Rotate camera ~180 deg and lock ONLY when the bridge has swept all the way to screen
-        # center (cx <= 690) with balanced canal water on BOTH sides — rotating clockwise (+dx)
-        # brings the bridge in from the right, so stopping at cx <= 820 would stop ~35 deg early!
+        # Rotate camera ~180 deg clockwise and lock ONLY once the bridge sweeps into screen center
+        # (`460 <= cx <= 710`: right edge <=710 prevents early ~140-deg lock while entering from the
+        # right, and 250 px window width guarantees 95-count scan steps can never step over it).
         def _is_true_bridge_front(s: BazaarBridgeState) -> bool:
             return (
                 s.bridge_visible
-                and s.bridge_area >= 42000
+                and s.bridge_area >= 30000
                 and s.bridge_cx is not None
-                and 540.0 <= s.bridge_cx <= 690.0
-                and s.water_left_ratio >= 0.08
-                and s.water_right_ratio >= 0.08
+                and 460.0 <= s.bridge_cx <= 710.0
+                and s.water_left_ratio >= 0.05
+                and s.water_right_ratio >= 0.05
             )
 
         runtime.sleep(0.08)
@@ -756,7 +759,7 @@ class BazaarBridgeFishingAction(CustomAction):
 
         locked = False
         squish_recovered = False
-        for _ in range(30):
+        for _ in range(36):
             if runtime.stopped:
                 return False
             adapter.check()
@@ -770,9 +773,9 @@ class BazaarBridgeFishingAction(CustomAction):
             # step forward toward the bridge to clear the building wall and restore camera zoom.
             if (
                 not squish_recovered
-                and st.top_edge_bridge_px >= 2500
+                and st.top_edge_bridge_px >= 2200
                 and st.top_edge_bridge_cx is not None
-                and 460.0 <= st.top_edge_bridge_cx <= 760.0
+                and 420.0 <= st.top_edge_bridge_cx <= 780.0
             ):
                 squish_recovered = True
                 err_top = st.top_edge_bridge_cx - 640.0
@@ -789,8 +792,8 @@ class BazaarBridgeFishingAction(CustomAction):
                 if _is_true_bridge_front(st_after):
                     locked = True
                     break
-            relative_camera(runtime.controller, 125, 0)
-            runtime.sleep(0.065)
+            relative_camera(runtime.controller, 95, 0)
+            runtime.sleep(0.06)
 
         self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=180)
         if locked:
@@ -883,9 +886,11 @@ class BazaarBridgeFishingAction(CustomAction):
         cancelled_by_stamina = False
         escaped_retract = False
         tab_return_streak = 0
-        no_nearby_fish_streak = 0
+        never_close_streak = 0
         swimming_away_streak = 0
+        late_empty_streak = 0
         min_fish_bobber_dist = 999.0
+        prev_nearest_d: float | None = None
         last_escape_check_at = bite_start
         frame = check_frame
 
@@ -914,11 +919,16 @@ class BazaarBridgeFishingAction(CustomAction):
                     tab_return_streak = 0
 
             # Real-time fish escape detection anchored to the actual floating red-white bobber
-            # on the post-cast normal top-down frame (avoids 1.7x aim-zoom coordinate mismatch):
-            # - Once the bobber settles (>= 2.3s), poll every 0.25s while the bobber is calmly floating.
-            # - Retract immediately if no real fish remains within 120 px for ~1.0s (4 ticks), or if
-            #   an initially close fish actively swims away beyond 105 px (+32 px farther than closest).
-            if (now_b - bite_start) >= 2.3 and (now_b - last_escape_check_at) >= 0.25:
+            # on the post-cast normal top-down frame (avoids 1.7x aim-zoom coordinate mismatch).
+            # Crucially distinguishes a fish diving under the bobber's white nibble splash
+            # (sudden disappearance from < 105 px) from a genuinely missed or escaped fish:
+            # 1. Missed cast (fish never came within 110 px): retract fast at ~4.5s once 5 checks
+            #    confirm nearest fish stays > 130 px away from the calm floating bobber.
+            # 2. Tracked escape (fish smoothly swims away from < 115 px past 135 px without
+            #    vanishing under splash): retract after 4 consecutive outward ticks (~1.0s).
+            # 3. Late empty fallback (>= 8.5s): retract if no fish remains within 135 px.
+            elapsed_b = now_b - bite_start
+            if elapsed_b >= 2.8 and (now_b - last_escape_check_at) >= 0.25:
                 last_escape_check_at = now_b
                 water_b = segment_bazaar_canal(frame)
                 bobber_xy = detect_bazaar_bobber(frame, water_mask=water_b)
@@ -931,29 +941,48 @@ class BazaarBridgeFishingAction(CustomAction):
                         )
                         if f.area_px >= 140
                     ]
-                    if live_fish:
-                        nearest_d = min(math.hypot(f.cx - bx, f.cy - by) for f in live_fish)
-                    else:
-                        nearest_d = 999.0
-
+                    nearest_d = (
+                        min(math.hypot(f.cx - bx, f.cy - by) for f in live_fish)
+                        if live_fish
+                        else 999.0
+                    )
                     if nearest_d < min_fish_bobber_dist:
                         min_fish_bobber_dist = nearest_d
 
-                    if nearest_d > 120.0:
-                        no_nearby_fish_streak += 1
+                    # Case 1: cast landed far from all fish (never attracted within 110 px).
+                    if min_fish_bobber_dist > 110.0 and nearest_d > 130.0:
+                        never_close_streak += 1
                     else:
-                        no_nearby_fish_streak = 0
+                        never_close_streak = 0
 
-                    if (
-                        min_fish_bobber_dist <= 115.0
-                        and nearest_d > 105.0
+                    # Case 2: fish was close and visibly swam outward (ignore sudden splash vanish).
+                    smooth_outward = (
+                        nearest_d < 500.0
+                        and prev_nearest_d is not None
+                        and abs(nearest_d - prev_nearest_d) <= 75.0
+                        and min_fish_bobber_dist <= 115.0
+                        and nearest_d > 135.0
                         and (nearest_d - min_fish_bobber_dist) >= 32.0
-                    ):
+                    )
+                    if smooth_outward:
                         swimming_away_streak += 1
                     else:
                         swimming_away_streak = 0
 
-                    if no_nearby_fish_streak >= 4 or swimming_away_streak >= 3:
+                    # Case 3: late fallback after normal bite window (~8.5s).
+                    if elapsed_b >= 8.5 and nearest_d > 135.0:
+                        late_empty_streak += 1
+                    else:
+                        late_empty_streak = 0
+
+                    if nearest_d < 500.0:
+                        prev_nearest_d = nearest_d
+
+                    if (
+                        never_close_streak >= 5
+                        or swimming_away_streak >= 4
+                        or late_empty_streak >= 4
+                    ):
                         escaped_retract = True
                         break
 
