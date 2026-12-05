@@ -694,3 +694,64 @@ def bazaar_scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:
     if int(np.count_nonzero(non_water)) >= 3000:
         return float(np.mean(diff[non_water]))
     return float(np.mean(diff))
+
+
+def detect_bazaar_bobber(
+    bgr: np.ndarray,
+    *,
+    water_mask: np.ndarray | None = None,
+) -> tuple[float, float] | None:
+    """Locate the floating coral-red fishing bobber on the royal-blue Bazaar canal.
+
+    Because the canal water has virtually zero red channel (`R ~ 0`) while the bobber cap
+    is bright coral-red (`R >= 150`, `R - B >= 45`, `R - G >= 15`), this gives the exact
+    post-cast bobber position in normal top-down coordinates without aim-zoom mismatch,
+    and cleanly ignores yellow player nicknames (`R ~ G`) and gold fish rims (`G > R`).
+    """
+    h, w = bgr.shape[:2]
+    water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
+    hud = build_bazaar_hud_mask(h, w)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    b = bgr[:, :, 0].astype(np.float32)
+    g = bgr[:, :, 1].astype(np.float32)
+    r = bgr[:, :, 2].astype(np.float32)
+
+    dist_edge = cv2.distanceTransform(water, cv2.DIST_L2, 5)
+    red_px = (
+        (dist_edge >= 10.0)
+        & (hud == 0)
+        & (r >= 150.0)
+        & ((r - b) >= 45.0)
+        & ((r - g) >= 15.0)
+        & (hsv[:, :, 2] >= 150)
+    ).astype(np.uint8) * 255
+    red_px[:95, :] = 0
+    red_px[490:, :] = 0
+    if int(np.count_nonzero(red_px)) < 15:
+        return None
+
+    grouped = cv2.dilate(red_px, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+    num, labels, stats, centroids = cv2.connectedComponentsWithStats(grouped)
+    ring_th = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False, dtype=np.float32)
+    rcos = np.cos(ring_th)
+    rsin = np.sin(ring_th)
+
+    best: tuple[float, float, int] | None = None
+    for lbl in range(1, num):
+        x, y, bw, bh, _ = stats[lbl]
+        if max(bw, bh) > 48:
+            continue
+        raw_px = int(
+            np.sum((red_px[y : y + bh, x : x + bw] > 0) & (labels[y : y + bh, x : x + bw] == lbl))
+        )
+        if not (15 <= raw_px <= 500):
+            continue
+        cx = float(centroids[lbl][0])
+        cy = float(centroids[lbl][1])
+        rxs = np.clip(np.round(cx + 28.0 * rcos).astype(int), 0, w - 1)
+        rys = np.clip(np.round(cy + 28.0 * rsin).astype(int), 0, h - 1)
+        if float(np.mean(water[rys, rxs] > 0)) < 0.75:
+            continue
+        if best is None or raw_px > best[2]:
+            best = (cx, cy, raw_px)
+    return (best[0], best[1]) if best is not None else None

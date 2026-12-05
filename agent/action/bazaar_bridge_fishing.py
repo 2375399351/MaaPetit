@@ -39,7 +39,9 @@ from bazaar_fishing_vision import (
     analyze_bazaar_bridge,
     bazaar_cast_ellipse_ratio,
     bazaar_scene_motion,
+    detect_bazaar_bobber,
     detect_bazaar_canal_fish,
+    segment_bazaar_canal,
 )
 from client_config import parse_custom_param
 from coastal_vision import CoastalVision, FishShadow, aim_and_cast_reticle
@@ -61,12 +63,15 @@ from fishing_vision import (
     run_reel_loop,
 )
 from food_vision import FoodVision, VK_Z
+from game_keys import Binding
+from navigation.beacon_nav import VK_LSHIFT, _is_sprinting
 from navigation.controller import ForegroundInput, relative_camera
 from registration import agent_action
 from task_control import task_time
 
 
 _MAX_CATCHES_PER_SPOT = 8
+_LSHIFT_BINDING = Binding("key", VK_LSHIFT)
 
 
 @agent_action("maapetit.bazaar_bridge_fishing")
@@ -190,6 +195,24 @@ class BazaarBridgeFishingAction(CustomAction):
             adapter.wait(seconds, restore=False)
         finally:
             adapter._up(b)
+
+    def _tap_sprint_if_needed(
+        self,
+        adapter: ForegroundInput,
+        frame,
+        now_t: float,
+        last_sprint_tap: float,
+    ) -> float:
+        """Toggle LShift sprint while walking with the fishing rod so lateral/bridge moves stay brisk."""
+        if (now_t - last_sprint_tap) < 1.6 or _is_sprinting(frame):
+            return last_sprint_tap
+        adapter.check()
+        adapter._down(_LSHIFT_BINDING)
+        try:
+            adapter.wait(0.04, restore=False)
+        finally:
+            adapter._up(_LSHIFT_BINDING)
+        return now_t
 
     def _step_back_from_curb(
         self,
@@ -369,7 +392,7 @@ class BazaarBridgeFishingAction(CustomAction):
         adapter: ForegroundInput,
         target: str,
         *,
-        max_seconds: float = 6.2,
+        max_seconds: float = 7.5,
     ) -> bool:
         """Closed-loop horizontal strafe using the visible bridge deck as geometric reference.
 
@@ -428,6 +451,7 @@ class BazaarBridgeFishingAction(CustomAction):
         lost_bridge_ticks = 0
         dodges = 0
         last_yaw_corr_at = start
+        last_sprint_tap = 0.0
 
         try:
             while (task_time.monotonic() - start) < max_seconds and not runtime.stopped:
@@ -468,6 +492,12 @@ class BazaarBridgeFishingAction(CustomAction):
                     prev_frame = frame
                     runtime.sleep(0.08)
                     continue
+
+                # Engage LShift sprint while strafing with the fishing rod so lateral transit is fast.
+                if (now_s - start) >= 0.14:
+                    last_sprint_tap = self._tap_sprint_if_needed(
+                        adapter, frame, now_s, last_sprint_tap
+                    )
 
                 runtime.sleep(0.08)
                 motion = bazaar_scene_motion(prev_frame, frame)
@@ -590,7 +620,7 @@ class BazaarBridgeFishingAction(CustomAction):
         if runtime.stopped:
             return False
 
-        # Walk straight across the arched bridge deck with gentle damped lateral centering.
+        # Walk straight across the arched bridge deck with LShift sprint + damped lateral centering.
         fwd_b = adapter.bindings.get("forward")
         start = task_time.monotonic()
         max_cross_s = 3.8
@@ -598,6 +628,7 @@ class BazaarBridgeFishingAction(CustomAction):
         stall_ticks = 0
         dodge_side = "left"
         last_corr_at = start
+        last_sprint_tap = 0.0
         prev_frame = runtime.capture()
 
         adapter._down(fwd_b)
@@ -609,6 +640,11 @@ class BazaarBridgeFishingAction(CustomAction):
                 st = analyze_bazaar_bridge(frame)
                 now_c = task_time.monotonic()
                 elapsed = now_c - start
+
+                if elapsed >= 0.14:
+                    last_sprint_tap = self._tap_sprint_if_needed(
+                        adapter, frame, now_c, last_sprint_tap
+                    )
 
                 if st.on_bridge:
                     saw_on_bridge = True
@@ -622,7 +658,7 @@ class BazaarBridgeFishingAction(CustomAction):
                     or (st.bridge_top_y is not None and st.bridge_top_y >= 370)
                 )
                 no_upper_water = st.water_left_ratio < 0.04 and st.water_right_ratio < 0.04
-                if (saw_on_bridge or elapsed >= 1.6) and bridge_behind and no_upper_water:
+                if (saw_on_bridge or elapsed >= 1.0) and bridge_behind and no_upper_water:
                     break
 
                 # Gentle rate-limited lateral centering while on the bridge (never over-steers).
@@ -810,6 +846,8 @@ class BazaarBridgeFishingAction(CustomAction):
         escaped_retract = False
         tab_return_streak = 0
         no_nearby_fish_streak = 0
+        swimming_away_streak = 0
+        min_fish_bobber_dist = 999.0
         last_escape_check_at = bite_start
         frame = check_frame
 
@@ -837,21 +875,49 @@ class BazaarBridgeFishingAction(CustomAction):
                 else:
                     tab_return_streak = 0
 
-            if drop_xy is not None and (now_b - bite_start) >= 7.5 and (now_b - last_escape_check_at) >= 0.45:
+            # Real-time fish escape detection anchored to the actual floating red-white bobber
+            # on the post-cast normal top-down frame (avoids 1.7x aim-zoom coordinate mismatch):
+            # - Once the bobber settles (>= 2.3s), poll every 0.25s while the bobber is calmly floating.
+            # - Retract immediately if no real fish remains within 120 px for ~1.0s (4 ticks), or if
+            #   an initially close fish actively swims away beyond 105 px (+32 px farther than closest).
+            if (now_b - bite_start) >= 2.3 and (now_b - last_escape_check_at) >= 0.25:
                 last_escape_check_at = now_b
-                dx0, dy0 = drop_xy
-                nearby = [
-                    f
-                    for f in detect_bazaar_canal_fish(frame, active_side=active_side)
-                    if math.hypot(f.cx - dx0, f.cy - dy0) <= 185.0
-                ]
-                if not nearby:
-                    no_nearby_fish_streak += 1
-                    if no_nearby_fish_streak >= 3:
+                water_b = segment_bazaar_canal(frame)
+                bobber_xy = detect_bazaar_bobber(frame, water_mask=water_b)
+                if bobber_xy is not None:
+                    bx, by = bobber_xy
+                    live_fish = [
+                        f
+                        for f in detect_bazaar_canal_fish(
+                            frame, water_mask=water_b, active_side=active_side
+                        )
+                        if f.area_px >= 140
+                    ]
+                    if live_fish:
+                        nearest_d = min(math.hypot(f.cx - bx, f.cy - by) for f in live_fish)
+                    else:
+                        nearest_d = 999.0
+
+                    if nearest_d < min_fish_bobber_dist:
+                        min_fish_bobber_dist = nearest_d
+
+                    if nearest_d > 120.0:
+                        no_nearby_fish_streak += 1
+                    else:
+                        no_nearby_fish_streak = 0
+
+                    if (
+                        min_fish_bobber_dist <= 115.0
+                        and nearest_d > 105.0
+                        and (nearest_d - min_fish_bobber_dist) >= 32.0
+                    ):
+                        swimming_away_streak += 1
+                    else:
+                        swimming_away_streak = 0
+
+                    if no_nearby_fish_streak >= 4 or swimming_away_streak >= 3:
                         escaped_retract = True
                         break
-                else:
-                    no_nearby_fish_streak = 0
 
             runtime.sleep(0.06)
 
