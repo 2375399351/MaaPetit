@@ -548,6 +548,20 @@ class CoastalFishingAction(CustomAction):
             init_ocean = segment_open_ocean(init_frame)
             ocean_side = detect_ocean_side(init_frame, ocean_mask=init_ocean)
             if ocean_side is None:
+                # Player may be facing inland or straight down the beach; sweep 360deg before giving up.
+                for _ in range(10):
+                    if runtime.stopped:
+                        return False
+                    adapter.check()
+                    relative_camera(runtime.controller, 320, 0)
+                    runtime.sleep(0.14)
+                    scan_frame = runtime.capture()
+                    scan_ocean = segment_open_ocean(scan_frame)
+                    candidate_side = detect_ocean_side(scan_frame, ocean_mask=scan_ocean)
+                    if candidate_side is not None:
+                        ocean_side = candidate_side
+                        break
+            if ocean_side is None:
                 runtime.log("未在视野中识别到海岸深水区，请站在海边浅滩或沙滩上、手持鱼竿后重试。")
                 return False
             side_cn = "左侧" if ocean_side == "left" else "右侧"
